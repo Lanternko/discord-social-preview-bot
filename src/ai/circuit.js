@@ -13,6 +13,7 @@ function getCooldownMs(failure) {
     case "auth":
       return 10 * 60_000;
     case "empty":
+    case "bad_request":
       return 0;
     default:
       return 30_000;

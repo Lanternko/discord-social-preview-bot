@@ -34,6 +34,7 @@ delete process.env.OPENAI_REASONING_EFFORT;
 const {
   parseRetryAfterMs,
   classifyHttpFailure,
+  toJsonBody,
   ok,
   fail,
   callDeepSeek,
@@ -90,7 +91,9 @@ const {
   recapNotBeforeMs,
   sendAtOrAfter,
   notifyOwnersOfFailure,
+  describeChainFailures,
 } = require("../src/scheduler");
+const { sliceChars } = require("../src/daily-recap");
 const { BOT_OWNER_IDS } = require("../src/config");
 const {
   getGuildApiKey,
@@ -267,6 +270,18 @@ async function main() {
     assert.equal(STORY_PROVIDER_CHAIN[4].options.timeoutMs, 45000);
   });
 
+  it("owner alert names each provider's failure and only blames balance on auth", () => {
+    const text = describeChainFailures([
+      { label: "deepseek:deepseek-flash", kind: "cooling_down" },
+      { label: "gemini:gemini-3.6-flash", kind: "server" },
+    ]);
+    assert.match(text, /deepseek:deepseek-flash：前一次失敗後冷卻中/);
+    assert.match(text, /5xx/);
+    assert.doesNotMatch(text, /餘額/);
+    assert.match(describeChainFailures([{ label: "x", kind: "bad_request" }]), /不是餘額問題/);
+    assert.match(describeChainFailures([{ label: "x", kind: "auth" }]), /金鑰／餘額/);
+  });
+
   await itAsync("DMs each bot owner once per schedule per Taipei day when a schedule's chain is exhausted", async () => {
     const sent = [];
     const client = {
@@ -292,6 +307,8 @@ async function main() {
       assert.match(sent[0].text, /床邊故事/);
       assert.match(sent[0].text, /22:00/);
     }
+
+    assert.doesNotMatch(sent[0]?.text ?? "", /餘額/);
 
     // Next Taipei day (UTC 16:00 = 00:00 +8) alerts again.
     await notifyOwnersOfFailure(client, schedule, channel, now + 2 * 60 * 60 * 1000);
@@ -537,6 +554,23 @@ async function main() {
   it("401/403 stay auth", () => {
     assert.equal(classifyHttpFailure(httpResponse(401), "").kind, "auth");
     assert.equal(classifyHttpFailure(httpResponse(403), "").kind, "auth");
+  });
+  it("400 is bad_request with no cooldown (the request was bad, not the provider)", () => {
+    const failure = classifyHttpFailure(httpResponse(400), "unexpected end of hex escape");
+    assert.equal(failure.kind, "bad_request");
+    assert.equal(getCooldownMs(failure), 0);
+  });
+  it("toJsonBody strips lone surrogates so the body is strict JSON", () => {
+    const half = "好笑🎀".slice(0, 3); // ends on a lone high surrogate
+    const body = toJsonBody({ messages: [{ content: `${half}…` }] });
+    assert.doesNotMatch(body, /\\ud[89ab]/i);
+    assert.equal(JSON.parse(body).messages[0].content, "好笑\uFFFD…");
+    assert.equal(JSON.parse(toJsonBody({ t: "🎀ok" })).t, "🎀ok");
+  });
+  it("sliceChars never cuts an emoji in half", () => {
+    assert.equal(sliceChars("ab🎀", 3), "ab");
+    assert.equal(sliceChars("ab🎀", 4), "ab🎀");
+    assert.equal(sliceChars("abcd", 2), "ab");
   });
   it("other 4xx stay unknown on the short cooldown", () => {
     const failure = classifyHttpFailure(httpResponse(404), "");

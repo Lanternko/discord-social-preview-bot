@@ -27,6 +27,17 @@ function fail(kind, extra = {}) {
   return { ok: false, kind, ...extra };
 }
 
+// A `.slice()` that lands between the two halves of an emoji leaves a lone
+// surrogate. JSON.stringify then writes it as `\ud83d`, which is legal JS but
+// DeepSeek and OpenAI both reject the whole request as invalid JSON (HTTP 400,
+// "unexpected end of hex escape") — one emoji-heavy recap prompt killed the
+// 2026-12-03 23:00 recaps. Every provider body goes through this so no caller's
+// truncation can ever produce an unparseable request again.
+function toJsonBody(body) {
+  return JSON.stringify(body, (_key, value) =>
+    typeof value === "string" ? value.toWellFormed() : value);
+}
+
 function parseRetryAfterMs(response) {
   const raw = response.headers.get("retry-after");
   if (!raw) return null;
@@ -61,6 +72,14 @@ function classifyHttpFailure(response, errText) {
   }
   if (status >= 500 && status <= 599) {
     return fail("server", { status, detail });
+  }
+  // 400 = this request's body was bad (malformed JSON, oversize prompt), not
+  // the provider being down. Its own cooldown kind (0 s) keeps one bad prompt
+  // from benching the provider for every other guild — on 2026-12-03 a broken
+  // recap prompt cooled DeepSeek + Luna for 30 s and the next guild's perfectly
+  // fine recap found nothing left but an overloaded Gemini.
+  if (status === 400) {
+    return fail("bad_request", { status, detail });
   }
   return fail("unknown", { status, detail });
 }
@@ -201,7 +220,7 @@ async function callGemini(turns, persona, maxTokens, overrides = {}) {
     const response = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      body: toJsonBody(body),
       signal,
     });
 
@@ -247,7 +266,7 @@ async function callGroq(turns, model, persona, maxTokens, overrides = {}) {
         "Content-Type": "application/json",
         Authorization: `Bearer ${GROQ_API_KEY}`,
       },
-      body: JSON.stringify(body),
+      body: toJsonBody(body),
       signal,
     });
 
@@ -297,7 +316,7 @@ async function callKimi(turns, persona, maxTokens, overrides = {}) {
         "Content-Type": "application/json",
         Authorization: `Bearer ${KIMI_API_KEY}`,
       },
-      body: JSON.stringify(body),
+      body: toJsonBody(body),
       signal,
     });
 
@@ -358,7 +377,7 @@ async function callOpenAI(turns, persona, maxTokens, overrides = {}) {
         "Content-Type": "application/json",
         Authorization: `Bearer ${apiKey}`,
       },
-      body: JSON.stringify(body),
+      body: toJsonBody(body),
       signal,
     });
 
@@ -420,7 +439,7 @@ async function callDeepSeek(turns, persona, maxTokens, overrides = {}) {
         "Content-Type": "application/json",
         Authorization: `Bearer ${apiKey}`,
       },
-      body: JSON.stringify(body),
+      body: toJsonBody(body),
       signal,
     });
 
@@ -457,6 +476,7 @@ module.exports = {
   fail,
   parseRetryAfterMs,
   classifyHttpFailure,
+  toJsonBody,
   withAbortTimeout,
   logRateHeaders,
   openAIResponseMeta,
