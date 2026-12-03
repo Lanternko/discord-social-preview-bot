@@ -747,11 +747,15 @@ function applyScreen(screen, key, result) {
   return text ? { ...result, text } : { ok: false, kind: "empty", detail: "meta-leak" };
 }
 
-async function runProviderChain(chain, turns, persona, maxTokens, { screen } = {}) {
+// `failures`, when given, collects one { label, kind } per provider that did
+// not answer (kind "cooling_down" for skipped ones) so a caller can say WHY the
+// chain came up empty instead of guessing.
+async function runProviderChain(chain, turns, persona, maxTokens, { screen, failures } = {}) {
   for (const provider of chain) {
     const key = circuitKeyOf(provider);
     if (!isProviderAvailable(key)) {
       console.log(`[ai] skip cooling-down provider=${key}`);
+      failures?.push({ label: key, kind: "cooling_down" });
       continue;
     }
 
@@ -764,6 +768,7 @@ async function runProviderChain(chain, turns, persona, maxTokens, { screen } = {
 
     const failure = result ?? { kind: "unknown" };
     const cooldownMs = recordProviderFailure(key, failure);
+    failures?.push({ label: key, kind: failure.kind });
     console.warn(
       `[ai] provider failed label=${key} kind=${failure.kind} cooldownMs=${cooldownMs}`,
     );

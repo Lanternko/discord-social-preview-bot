@@ -151,7 +151,32 @@ function taipeiDateKey(now = Date.now()) {
   return new Date(now + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
-async function notifyOwnersOfFailure(client, schedule, channel, now = Date.now()) {
+// Turn the chain's per-provider failures into the owner-facing reason. The old
+// alert always said "check your balance", which sent the owner to a topped-up
+// DeepSeek dashboard when the real cause was a malformed prompt (2026-12-03).
+const FAILURE_REASON = {
+  auth: "金鑰被拒或餘額不足（401/402/403）",
+  bad_request: "請求被拒（400，多半是 prompt 本身有問題）",
+  rate_limit: "被限流（429）",
+  server: "供應商忙碌或故障（5xx）",
+  timeout: "逾時",
+  network: "連線失敗",
+  empty: "回空",
+  cooling_down: "前一次失敗後冷卻中、被跳過",
+};
+
+function describeChainFailures(failures = []) {
+  if (failures.length === 0) return "所有 AI 供應商都失敗了。";
+  const parts = failures.map((f) => `${f.label}：${FAILURE_REASON[f.kind] || f.kind}`);
+  const hint = failures.some((f) => f.kind === "auth")
+    ? "請檢查該供應商的金鑰／餘額。"
+    : failures.some((f) => f.kind === "cooling_down")
+      ? "冷卻的原因要看更早的 log。"
+      : "不是餘額問題。";
+  return `所有 AI 供應商都失敗了（${parts.join("；")}）。${hint}`;
+}
+
+async function notifyOwnersOfFailure(client, schedule, channel, now = Date.now(), failures = []) {
   const dedupeKey = `${schedule.id}:${taipeiDateKey(now)}`;
   if (notifiedFailures.has(dedupeKey)) return;
   notifiedFailures.add(dedupeKey);
@@ -161,7 +186,7 @@ async function notifyOwnersOfFailure(client, schedule, channel, now = Date.now()
   const text =
     `⚠️ 西寶排程沒發出去：${where} 的「${taskLabel}」` +
     `（${String(schedule.hour).padStart(2, "0")}:${String(schedule.minute).padStart(2, "0")}）` +
-    "所有 AI 供應商都失敗了。請檢查 DeepSeek / OpenAI 的餘額，詳見 bot.log 的 `chain exhausted`。";
+    `${describeChainFailures(failures)}詳見 bot.log 的 \`chain exhausted\`。`;
 
   for (const ownerId of BOT_OWNER_IDS) {
     try {
@@ -256,20 +281,21 @@ async function executeScheduledTask(schedule, client, options = {}) {
     );
   }
 
+  const failures = [];
   try {
     const result = await runProviderChain(
       providerChain,
       turns,
       persona,
       maxTokens,
-      { screen: screenPersonaReply },
+      { screen: screenPersonaReply, failures },
     );
 
     if (!result) {
       console.warn(
         `[scheduler] AI chain exhausted for schedule=${schedule.id}`,
       );
-      await notifyOwnersOfFailure(client, schedule, channel);
+      await notifyOwnersOfFailure(client, schedule, channel, Date.now(), failures);
       return;
     }
 
@@ -498,4 +524,5 @@ module.exports = {
   waitUntil,
   sendAtOrAfter,
   notifyOwnersOfFailure,
+  describeChainFailures,
 };

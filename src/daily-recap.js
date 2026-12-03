@@ -99,6 +99,12 @@ function createRecapEmbedBudget(maxChars = RECAP_EMBED_TOTAL_MAX_CHARS) {
   return { remaining: maxChars, seen: new Set() };
 }
 
+// slice() by UTF-16 units, but never leave half an emoji at the cut.
+function sliceChars(text, max) {
+  const cut = text.slice(0, max);
+  return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
+}
+
 function consumeRecapEmbedContext(m, budget) {
   const full = extractEmbedContext(m, EMBED_CONTEXT_MAX_CHARS);
   if (!full) return "";
@@ -109,7 +115,7 @@ function consumeRecapEmbedContext(m, budget) {
   const maxChars = Math.min(EMBED_CONTEXT_MAX_CHARS, budget.remaining);
   const text = full.length <= maxChars
     ? full
-    : `${full.slice(0, Math.max(0, maxChars - 1))}…`;
+    : `${sliceChars(full, Math.max(0, maxChars - 1))}…`;
   budget.remaining -= text.length;
   return text;
 }
@@ -120,7 +126,7 @@ function isBotLinkPreview(m) {
 
 function buildMessagePreview(m, embedBudget) {
   if (m.content) {
-    return m.content.length > 60 ? m.content.slice(0, 60) + "…" : m.content;
+    return m.content.length > 60 ? sliceChars(m.content, 60) + "…" : m.content;
   }
   if (m.stickers?.size > 0) {
     const names = m.stickers.map((s) => s.name).join("、");
@@ -145,7 +151,7 @@ function formatRecapLine(m, embedBudget) {
   });
   if (!line) return null;
   if (line.length > RECAP_CONTEXT_LINE_MAX) {
-    line = line.slice(0, RECAP_CONTEXT_LINE_MAX) + "…";
+    line = sliceChars(line, RECAP_CONTEXT_LINE_MAX) + "…";
   }
   return line;
 }
@@ -376,6 +382,7 @@ function buildRecapPrompt(stats, channelStats, guildName) {
 }
 
 module.exports = {
+  sliceChars,
   MAX_FETCH_PER_CHANNEL,
   LOOKBACK_MS,
   RECAP_CONTEXT_BEFORE,
