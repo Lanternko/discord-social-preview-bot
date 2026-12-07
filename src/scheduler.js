@@ -93,6 +93,7 @@ const TASK_TYPES = {
         prompt: built.prompt,
         quiz: built.quiz,
         names: selection.ingredients.map((item) => item.authorName),
+        sources: built.sources,
         onSuccess: () => markBedtimeStoryUsed(schedule, built.dateKey),
       };
     },
@@ -210,18 +211,18 @@ async function notifyOwnersOfFailure(client, schedule, channel, now = Date.now()
 // Pointers from the posts just sent back to what they were written from, so
 // a reply to them days later can see the originals (src/message-provenance.js).
 // A story and its quiz point at each other: arguing about the quiz needs the
-// story, and a reply to the story may be about the quiz.
+// story, and a reply to the story may be about the quiz. The quiz goes first
+// among the story's sources; ties in ranking keep that order.
 function recordPostProvenance({ guildId, channelId, taskLabel, sent, sources, story, quizMsg, quizText }) {
-  if (sent?.id && sources.length > 0) {
-    recordProvenance(sent.id, { guildId, channelId, kind: taskLabel, sources });
+  if (!sent?.id) return;
+  const quizSource = quizMsg?.id
+    ? [{ messageId: quizMsg.id, label: "故事後面附的閱讀測驗（含答案）", text: quizText }]
+    : [];
+  const postSources = [...quizSource, ...sources];
+  if (postSources.length > 0) {
+    recordProvenance(sent.id, { guildId, channelId, kind: taskLabel, sources: postSources });
   }
-  if (sent?.id && quizMsg?.id) {
-    recordProvenance(sent.id, {
-      guildId,
-      channelId,
-      kind: taskLabel,
-      sources: [{ messageId: quizMsg.id, label: "故事後面附的閱讀測驗（含答案）", text: quizText }],
-    });
+  if (quizMsg?.id) {
     recordProvenance(quizMsg.id, {
       guildId,
       channelId,

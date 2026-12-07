@@ -88,7 +88,8 @@ function sameChannel(a, b) {
   return idA === idB;
 }
 
-function storyContext(message, humans) {
+// The few lines said just before an ingredient in its channel, oldest first.
+function storyContextMessages(message, humans) {
   const at = messageTimestamp(message);
   return humans
     .filter((m) => m !== message && sameChannel(m, message))
@@ -100,8 +101,11 @@ function storyContext(message, humans) {
     .map((m) => ({ m, text: storyText(m) }))
     .filter((entry) => entry.text)
     .slice(0, CONTEXT_LINES)
-    .reverse()
-    .map((entry) => `${messageDisplayName(entry.m)}：${entry.text}`);
+    .reverse();
+}
+
+function storyContext(entries) {
+  return entries.map((entry) => `${messageDisplayName(entry.m)}：${entry.text}`);
 }
 
 function hasExchange(message, humans) {
@@ -158,11 +162,15 @@ function selectStoryIngredients(messages, channelStats, limit = MAX_INGREDIENTS)
     const key = preview ? `${message.author?.id || "unknown"}:${preview}` : message;
     if (seen.has(key)) continue;
     seen.add(key);
+    const contextEntries = storyContextMessages(message, humans);
     ingredients.push({
+      messageId: message.id,
+      // Everyone quoted by this ingredient — what forget-me erases its source by.
+      authorIds: [...new Set([message, ...contextEntries.map((e) => e.m)].map((m) => m.author?.id).filter(Boolean))],
       authorName: messageDisplayName(message),
       channelName: sanitizeName(message.channel?.name || "未知頻道"),
       preview,
-      context: storyContext(message, humans),
+      context: storyContext(contextEntries),
       images: collectFromMessage(message).slice(0, 1),
       reactions: messageReactionCount(message),
     });
@@ -356,6 +364,23 @@ function buildStoryIngredientsBlock({ ingredients = [], activeChannels = [] } = 
   return lines.join("\n");
 }
 
+// What the story was written from, as provenance sources
+// (message-provenance.js): one per ingredient the prompt actually offered,
+// with the lines before it, so "我哪有說過這句" can be checked.
+function buildStoryIngredientSources(ingredients = []) {
+  return ingredients
+    .filter((item) => ingredientSaid(item))
+    .map((item) => ({
+      messageId: item.messageId,
+      authorIds: item.authorIds,
+      label: `故事素材：${item.authorName} 在 #${item.channelName}`,
+      text: [
+        ...(item.context?.length ? [`（前文）${item.context.join("／")}`] : []),
+        `${item.authorName}：${ingredientSaid(item)}`,
+      ].join("\n"),
+    }));
+}
+
 function buildBedtimeStoryPrompt({
   guildName,
   messages = [],
@@ -386,6 +411,7 @@ function buildBedtimeStoryPrompt({
     dateKey,
     quiz,
     ingredientCount: ingredients.length,
+    sources: buildStoryIngredientSources(ingredients),
     buffet: ingredients.map(
       (item) => `${item.authorName}/#${item.channelName}:${ingredientSaid(item)}`,
     ),
@@ -401,6 +427,7 @@ module.exports = {
   markBedtimeStoryUsed,
   sanitizeBedtimeTitle,
   buildBedtimeStoryPrompt,
+  buildStoryIngredientSources,
   buildStoryCraftBlock,
   buildStoryIngredientsBlock,
   STORY_CRAFT_MOVES,

@@ -4229,6 +4229,8 @@ it("selectStoryIngredients skips junk, keeps images, attaches preceding context"
   const byAuthor = Object.fromEntries(ingredients.map((i) => [i.authorName, i]));
   assert.ok(!byAuthor.Astra, "bare link must be dropped");
   assert.deepEqual(byAuthor["濤濤"].context, ["SAB：下載黃色小說點開，預設讀 txt 的軟體是 vscode"]);
+  assert.equal(byAuthor["濤濤"].messageId, "2");
+  assert.deepEqual(byAuthor["濤濤"].authorIds, ["濤濤", "SAB"]);
   assert.equal(byAuthor["黑寶"].images.length, 1);
   assert.equal(byAuthor["黑寶"].preview, "");
 });
@@ -4259,6 +4261,26 @@ it("buildBedtimeStoryPrompt renders captions and drops undescribed images", () =
   assert.match(built.prompt, /黑寶 在 #c：（貼了一張圖：一隻貓坐在鍵盤上）/);
   assert.doesNotMatch(built.prompt, /小本/);
   assert.equal(built.ingredientCount, 2);
+  // Provenance: one source per ingredient the prompt offered, with its 前文.
+  assert.equal(built.sources.length, 2);
+  assert.match(built.sources[0].label, /故事素材：濤濤 在 #c/);
+  assert.match(built.sources[0].text, /（前文）SAB：預設用 vscode 開\n濤濤：專家都用vscode 寫黃文的/);
+  assert.match(built.sources[1].text, /一隻貓坐在鍵盤上/);
+});
+
+it("buildProvenanceBlock: story↔quiz loop shows each text once", () => {
+  const { buildProvenanceBlock } = require("../src/message-provenance");
+  const quizEntry = { kind: "閱讀測驗", sources: [{ messageId: "story", label: "出題根據的故事原文", text: "劍豪把三億埋在後院" }] };
+  const storyEntry = { kind: "床邊故事", sources: [
+    { messageId: "quiz", label: "閱讀測驗", text: "題目：劍豪的三義？" },
+    { messageId: "m1", label: "故事素材：濤濤 在 #c", text: "濤濤：三億" },
+    { messageId: "m2", label: "故事素材：小翔 在 #c", text: "（前文）濤濤：三億\n小翔：劍豪把三億埋在後院" },
+  ] };
+  const lookup = (id) => (id === "story" ? storyEntry : id === "quiz" ? quizEntry : null);
+  const block = buildProvenanceBlock(quizEntry, "答案錯了", { lookup });
+  assert.equal(block.split("劍豪把三億埋在後院").length - 1, 2, "story text once + ingredient that quotes it");
+  assert.match(block, /故事素材：濤濤/);
+  assert.equal(block.split("題目：劍豪的三義？").length - 1, 1);
 });
 it("buildBedtimeStoryPrompt invents freely and does not force a sleep ending", () => {
   const msg = {
