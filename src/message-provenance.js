@@ -142,9 +142,15 @@ function buildProvenanceBlock(entry, userText = "", options = {}) {
     .map((r) => r.s);
 
   const parts = [];
+  const seen = new Set();
   let used = 0;
+  // A story and its quiz point at each other, so following a hop can bring
+  // back the very text already shown — keep the first copy only.
   const push = (text) => {
+    const key = text.replace(/^【[^】]*】\n/, "");
+    if (seen.has(key)) return true;
     if (used + text.length > budget) return false;
+    seen.add(key);
     parts.push(text);
     used += text.length;
     return true;
