@@ -30,6 +30,7 @@ DeepSeek is selected per guild, then Kimi (when enabled) and the shared fallback
 
 - **為什麼**：2026-09-27 從 `data/ai-turn-log.json` 抽 20 題 prod 真實對話重播（同 persona、同前文），使用者盲投 GLM 11、deepseek-flash 3、平手 4。flash 冒簡體字、把 emoji 語法寫壞；GLM 的缺點是偶爾替西寶捏造親身經歷。
 - **`GLM_TIMEOUT_MS` 12 s**（比 DeepSeek 的 40 s 短很多）：盲測裡 GLM 也會 25 s 逾時，卡住時要快點交給 DeepSeek。逾時第一次只記 strike，連兩次才冷卻 60 s。
+- **`GLM_HEDGE_MS` 6 s 對沖**：GLM 6 秒還沒回，就同時打鏈上的下一層（DeepSeek），誰先回 ok 就用誰；輸的那個照樣跑完並記進 circuit breaker。兩個都失敗就從下一層之後繼續。下一層正在冷卻就不對沖。GLM 慢是 gateway 抖動（2026-12-07：帶群組上下文 p90 9 s、14% 撞 12 s 逾時），等下去只是讓人白等。約一成呼叫會多花一次 DeepSeek。設 0 關閉。grep `[ai] hedge`。
 - 付費走 Vercel 儲值額度，額度用完 gateway 回 402 → 歸類為 `auth`（冷卻 10 分鐘），鏈自動落到 DeepSeek。grep `glm:`。
 
 ### GLM 走哪個 Gateway 供應商（`GLM_PROVIDER_ORDER`，預設 `relace,gmicloud,pareto`）

@@ -465,6 +465,9 @@ module.exports = {
   GLM_BASE_URL:
     process.env.GLM_BASE_URL || "https://ai-gateway.vercel.sh/v1/chat/completions",
   GLM_TIMEOUT_MS: parsePositiveIntEnv("GLM_TIMEOUT_MS", 12000),
+  // Past this with no GLM answer, start the next provider alongside it and
+  // take whichever answers first (p50 4 s, p90 9 s; 2026-12-07). 0 = off.
+  GLM_HEDGE_MS: parseNonNegativeIntEnv("GLM_HEDGE_MS", 6000),
   GLM_REASONING_EFFORT: process.env.GLM_REASONING_EFFORT || "high",
   // Gateway hosts to try first for GLM (soft order: the Gateway still fails
   // over to other hosts). 2026-11-09 probe, 6 chat prompts each: relace

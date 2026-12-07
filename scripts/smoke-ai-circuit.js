@@ -766,6 +766,92 @@ async function main() {
     assert.equal(isProviderAvailable("a"), false);
   });
 
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const slow = (ms, result, calls, name) => async () => {
+    calls.push(name);
+    await sleep(ms);
+    return result;
+  };
+
+  await itAsync("hedge: fast primary answers alone, backup never starts", async () => {
+    resetCircuitState();
+    const calls = [];
+    const chain = [
+      { label: "g", hedgeAfterMs: 50, call: slow(5, ok("from g"), calls, "g") },
+      { label: "d", call: slow(5, ok("from d"), calls, "d") },
+    ];
+    const result = await runProviderChain(chain, []);
+    assert.equal(result.text, "from g");
+    assert.deepEqual(calls, ["g"]);
+  });
+
+  await itAsync("hedge: slow primary loses to backup, loser still settles its circuit", async () => {
+    resetCircuitState();
+    const calls = [];
+    const chain = [
+      { label: "g", hedgeAfterMs: 20, call: slow(120, fail("server", { status: 503 }), calls, "g") },
+      { label: "d", call: slow(10, ok("from d"), calls, "d") },
+      { label: "x", call: slow(1, ok("from x"), calls, "x") },
+    ];
+    const started = Date.now();
+    const result = await runProviderChain(chain, []);
+    assert.equal(result.text, "from d");
+    assert.ok(Date.now() - started < 100, "should not wait for the slow primary");
+    assert.deepEqual(calls, ["g", "d"]);
+    await sleep(150);
+    assert.equal(isProviderAvailable("g"), false);
+  });
+
+  await itAsync("hedge: slow primary still wins if it beats the backup", async () => {
+    resetCircuitState();
+    const calls = [];
+    const chain = [
+      { label: "g", hedgeAfterMs: 10, call: slow(30, ok("from g"), calls, "g") },
+      { label: "d", call: slow(200, ok("from d"), calls, "d") },
+    ];
+    const result = await runProviderChain(chain, []);
+    assert.equal(result.text, "from g");
+    assert.deepEqual(calls, ["g", "d"]);
+  });
+
+  await itAsync("hedge: both fail → chain resumes after the backup", async () => {
+    resetCircuitState();
+    const calls = [];
+    const failures = [];
+    const chain = [
+      { label: "g", hedgeAfterMs: 10, call: slow(30, fail("timeout"), calls, "g") },
+      { label: "d", call: slow(5, fail("server", { status: 500 }), calls, "d") },
+      { label: "x", call: slow(1, ok("from x"), calls, "x") },
+    ];
+    const result = await runProviderChain(chain, [], undefined, undefined, { failures });
+    assert.equal(result.text, "from x");
+    assert.deepEqual(calls, ["g", "d", "x"]);
+    assert.deepEqual(failures.map((f) => f.label).sort(), ["d", "g"]);
+  });
+
+  await itAsync("hedge: no hedge when the next provider is cooling down", async () => {
+    resetCircuitState();
+    recordProviderFailure("d", { kind: "auth" });
+    const calls = [];
+    const chain = [
+      { label: "g", hedgeAfterMs: 5, call: slow(30, ok("from g"), calls, "g") },
+      { label: "d", call: slow(1, ok("from d"), calls, "d") },
+    ];
+    const result = await runProviderChain(chain, []);
+    assert.equal(result.text, "from g");
+    assert.deepEqual(calls, ["g"]);
+  });
+
+  await itAsync("a provider that throws counts as a failure instead of rejecting", async () => {
+    resetCircuitState();
+    const chain = [
+      { label: "a", call: async () => { throw new Error("boom"); } },
+      { label: "b", call: async () => ok("from b") },
+    ];
+    const result = await runProviderChain(chain, []);
+    assert.equal(result.text, "from b");
+  });
+
   await itAsync("returns null when all providers fail", async () => {
     resetCircuitState();
     const chain = [
