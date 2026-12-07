@@ -165,9 +165,12 @@ function findMessageInPool(messageId, byChannel) {
   return null;
 }
 
-function buildMessageContext(target, channelMessagesAsc, embedBudget, byChannel) {
+// Which messages surround a hot message: its reply parent (may sit outside
+// the window) plus a chronological window around it. Shared by the prompt
+// lines below and by the recap's provenance (who is quoted in each source).
+function pickContextWindow(target, channelMessagesAsc, byChannel) {
   const idx = channelMessagesAsc.findIndex((m) => m.id === target.id);
-  if (idx === -1) return [];
+  if (idx === -1) return null;
 
   // Short / media-only punchlines need a wider lookback; long prose usually
   // carries its own joke so the default window is enough.
@@ -183,28 +186,37 @@ function buildMessageContext(target, channelMessagesAsc, embedBudget, byChannel)
   const start = Math.max(0, idx - before);
   const end = Math.min(channelMessagesAsc.length, idx + after + 1);
 
-  const lines = [];
-
-  // Explicit reply parent (may sit outside the window).
   const parentId = target.reference?.messageId;
-  if (parentId) {
-    const parent =
-      channelMessagesAsc.find((m) => m.id === parentId) ||
-      findMessageInPool(parentId, byChannel);
-    if (parent) {
-      const parentLine = formatRecapLine(parent, embedBudget);
-      if (parentLine) lines.push(`（這則在回覆 → ${parentLine}）`);
-    }
-  }
+  const parent = parentId
+    ? channelMessagesAsc.find((m) => m.id === parentId) ||
+      findMessageInPool(parentId, byChannel)
+    : null;
+  return { parent, window: channelMessagesAsc.slice(start, end) };
+}
 
-  for (let i = start; i < end; i++) {
-    const m = channelMessagesAsc[i];
+function buildMessageContext(target, channelMessagesAsc, embedBudget, byChannel) {
+  const picked = pickContextWindow(target, channelMessagesAsc, byChannel);
+  if (!picked) return [];
+
+  const lines = [];
+  if (picked.parent) {
+    const parentLine = formatRecapLine(picked.parent, embedBudget);
+    if (parentLine) lines.push(`（這則在回覆 → ${parentLine}）`);
+  }
+  for (const m of picked.window) {
     let line = formatRecapLine(m, embedBudget);
     if (!line) continue;
-    if (i === idx) line += "　← 就是這句拿到反應";
+    if (m.id === target.id) line += "　← 就是這句拿到反應";
     lines.push(line);
   }
   return lines;
+}
+
+// Members quoted in a hot message's context — erased with them (forget-me).
+function contextAuthorIds(target, channelMessagesAsc, byChannel) {
+  const picked = pickContextWindow(target, channelMessagesAsc, byChannel);
+  const msgs = picked ? [picked.parent, ...picked.window] : [target];
+  return [...new Set(msgs.filter(Boolean).map((m) => m.author?.id).filter(Boolean))];
 }
 
 function buildRecapStats(messages) {
@@ -285,15 +297,13 @@ function buildRecapStats(messages) {
     .slice(0, 8)
     .map(({ _msg, ...entry }) => {
       const preview = buildMessagePreview(_msg, embedBudget);
+      const channelList = byChannel.get(_msg.channelId ?? _msg.channel?.id) || [];
       return {
         ...entry,
+        messageId: _msg.id,
+        authorIds: contextAuthorIds(_msg, channelList, byChannel),
         preview,
-        context: buildMessageContext(
-          _msg,
-          byChannel.get(_msg.channelId ?? _msg.channel?.id) || [],
-          embedBudget,
-          byChannel,
-        ),
+        context: buildMessageContext(_msg, channelList, embedBudget, byChannel),
       };
     });
 
@@ -310,6 +320,24 @@ function buildRecapStats(messages) {
 }
 
 // ── Prompt builder ──────────────────────────────────────────────────────
+
+function describeHotMessage(msg) {
+  const source = msg.isLinkPreview
+    ? `#${msg.channelName} 的連結預覽`
+    : `${msg.authorName} 在 #${msg.channelName}`;
+  return `${source}：「${msg.preview}」— ${msg.reactionStr}（共 ${msg.totalReactions} 個反應）`;
+}
+
+// What the recap was written from, as provenance sources (message-provenance.js):
+// one per hot message, the same lines the recap model saw.
+function buildRecapSources(stats) {
+  return (stats.topReacted || []).map((msg) => ({
+    messageId: msg.messageId,
+    authorIds: msg.authorIds,
+    label: describeHotMessage(msg),
+    text: (msg.context?.length ? msg.context : [msg.preview]).join("\n"),
+  }));
+}
 
 function buildRecapPrompt(stats, channelStats, guildName) {
   if (stats.totalMessages === 0) {
@@ -361,12 +389,7 @@ function buildRecapPrompt(stats, channelStats, guildName) {
     lines.push("【最受歡迎的訊息（按反應熱度排序）】");
     for (let i = 0; i < stats.topReacted.length; i++) {
       const msg = stats.topReacted[i];
-      const source = msg.isLinkPreview
-        ? `#${msg.channelName} 的連結預覽`
-        : `${msg.authorName} 在 #${msg.channelName}`;
-      lines.push(
-        `${i + 1}. ${source}：「${msg.preview}」— ${msg.reactionStr}（共 ${msg.totalReactions} 個反應）`,
-      );
+      lines.push(`${i + 1}. ${describeHotMessage(msg)}`);
       if (msg.context?.length > 0) {
         lines.push("   前後文：");
         for (const ctxLine of msg.context) {
@@ -398,4 +421,5 @@ module.exports = {
   buildMessageContext,
   buildRecapStats,
   buildRecapPrompt,
+  buildRecapSources,
 };

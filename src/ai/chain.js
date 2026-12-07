@@ -50,6 +50,7 @@ const { trimDescription, sanitizeName } = require("../utils");
 const { screenPersonaReply } = require("./meta-leak");
 const { enforceTraditional } = require("../traditional");
 const { getGuildLanguage } = require("../language-store");
+const { findReplyProvenance, buildProvenanceBlock } = require("../message-provenance");
 const { getTierConfig, TIER_REQUIRES_KEY } = require("../tier-config");
 const { isDeepSeekPeak } = require("./peak-hours");
 const { buildUserTurn } = require("./persona");
@@ -1036,6 +1037,18 @@ async function generateAIReply(message, userText, options = {}) {
     }
   }
 
+  // The reply chain leads back to one of her scheduled posts → put what that
+  // post was written from in front of her, so she argues from the originals
+  // instead of from her own summary of them (src/message-provenance.js).
+  let provenanceBlock = "";
+  if (referenced) {
+    const found = await findReplyProvenance(referenced);
+    if (found) {
+      provenanceBlock = buildProvenanceBlock(found.entry, userText);
+      console.log(`[provenance] reply-chain hit message=${found.messageId} kind=${found.entry.kind} chars=${provenanceBlock.length}`);
+    }
+  }
+
   // Inject group context at the front (topic awareness); target block and reply
   // block right before the user turn (closest to the request). We deliberately
   // KEEP group context on imitation turns: the user wants "imitate me about the
@@ -1058,6 +1071,9 @@ async function generateAIReply(message, userText, options = {}) {
   }
   if (detailBlock) {
     turns.splice(turns.length - 1, 0, { role: "user", content: detailBlock });
+  }
+  if (provenanceBlock) {
+    turns.splice(turns.length - 1, 0, { role: "user", content: provenanceBlock });
   }
   if (replyBlock) {
     turns.splice(turns.length - 1, 0, { role: "user", content: replyBlock });
@@ -1108,7 +1124,7 @@ async function generateAIReply(message, userText, options = {}) {
     }
     const isPremium = isGuildKeyUsable(message.guildId) || DEEPSEEK_PREMIUM_GUILD_IDS.includes(message.guildId);
     console.log(
-      `[ai] used ${result.provider.label} tier=${tierConfig.tier} premium=${isPremium} len=${result.text.length} history_before=${history.length} group_ctx=${groupContextSize} target_ctx=${targetCtxSize} compare_ctx=${compareCtxSize} details=${detailCtxSize} reply_ctx=${replyBlock ? 1 : 0} images=${images.length} roster=${roster.length} profile=${profileBlock ? 1 : 0} extra_ctx=${extraUserContext ? extraUserContext.length : 0}`,
+      `[ai] used ${result.provider.label} tier=${tierConfig.tier} premium=${isPremium} len=${result.text.length} history_before=${history.length} group_ctx=${groupContextSize} target_ctx=${targetCtxSize} compare_ctx=${compareCtxSize} details=${detailCtxSize} reply_ctx=${replyBlock ? 1 : 0} provenance=${provenanceBlock ? 1 : 0} images=${images.length} roster=${roster.length} profile=${profileBlock ? 1 : 0} extra_ctx=${extraUserContext ? extraUserContext.length : 0}`,
     );
 
     if (AI_LONG_TERM_MEMORY_ENABLED && recordMemory) {

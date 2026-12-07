@@ -16,6 +16,7 @@ const tiers = require("./tier-store");
 const languages = require("./language-store");
 const aiChat = require("./ai-chat-store");
 const guildKeys = require("./ai/guild-key-store");
+const provenance = require("./message-provenance");
 
 // knownNames: display names the member goes by, only used to find their
 // lines in excerpts stored before those carried a user id.
@@ -31,6 +32,7 @@ function eraseUserData(guildId, userId, knownNames = []) {
     turns: turnLog.deleteUserTurns(guildId, userId),
     familiarity: familiarityEntry ? 1 : 0,
     pendingLines: guildProfiles.removeUserFromPendingContexts(guildId, userId, names),
+    provenance: provenance.deleteUserProvenance(guildId, userId),
   };
   // Every profile save leaves the pre-erasure file in .bak.
   userProfiles.scrubBackup();
@@ -50,6 +52,7 @@ const GUILD_STORES = [
   { name: "language", list: languages.listGuildIds, erase: languages.deleteGuildLanguage },
   { name: "aiChat", list: aiChat.listGuildIds, erase: aiChat.deleteGuildAiChatMode },
   { name: "apiKey", list: guildKeys.listGuildIds, erase: guildKeys.removeGuildApiKey },
+  { name: "provenance", list: provenance.listGuildIds, erase: provenance.deleteGuildProvenance },
 ];
 
 // Returns the removed schedule rows too: their cron jobs are live in the
