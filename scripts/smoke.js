@@ -3704,6 +3704,7 @@ console.log("data erasure / retention");
   const languageStore = require("../src/language-store");
   const aiChatStore = require("../src/ai-chat-store");
   const guildKeyStore = require("../src/ai/guild-key-store");
+  const provenanceStore = require("../src/message-provenance");
 
   const STORE_FILES = [
     profileStore.STORE_PATH,
@@ -3719,6 +3720,7 @@ console.log("data erasure / retention");
     aiChatStore.AI_CHAT_STORE_PATH,
     guildKeyStore.STORE_PATH,
     departures.STORE_PATH,
+    provenanceStore.PROVENANCE_STORE_PATH,
   ];
   const resetAllStores = () => {
     profileStore.resetCacheForTests();
@@ -3732,6 +3734,7 @@ console.log("data erasure / retention");
     aiChatStore.resetCacheForTests();
     guildKeyStore.resetCacheForTests();
     departures.resetCacheForTests();
+    provenanceStore.resetCacheForTests();
   };
   // Starts from EMPTY stores (files removed, not just snapshotted) so nothing
   // already on disk can leak into the assertions.
@@ -3777,6 +3780,31 @@ console.log("data erasure / retention");
       ctxRow("m2", "u-bob", "Bob", "bob-context-line"),
     ]);
   };
+
+  it("provenance: forget-me drops sources quoting the member; guild erasure drops the guild", () => {
+    withAllStores(() => {
+      provenanceStore.recordProvenance("recap-1", {
+        guildId: "pv-g",
+        kind: "今日回顧",
+        sources: [
+          { messageId: "m1", authorIds: ["u-alice", "u-bob"], label: "a", text: "alice 的話" },
+          { messageId: "m2", authorIds: ["u-bob"], label: "b", text: "bob 的話" },
+        ],
+      });
+      provenanceStore.recordProvenance("recap-2", {
+        guildId: "pv-h",
+        kind: "今日回顧",
+        sources: [{ authorIds: ["u-alice"], label: "c", text: "別群" }],
+      });
+      const erased = erasure.eraseUserData("pv-g", "u-alice", ["Alice"]);
+      assert.equal(erased.provenance, 1);
+      assert.deepEqual(provenanceStore.getProvenance("recap-1").sources.map((x) => x.text), ["bob 的話"]);
+      assert.ok(provenanceStore.getProvenance("recap-2"), "other guild untouched");
+      assert.ok(erasure.listStoredGuildIds().includes("pv-h"));
+      erasure.eraseGuildData("pv-h");
+      assert.equal(provenanceStore.getProvenance("recap-2"), null);
+    });
+  });
 
   it("eraseUserData clears the member's profile, turns, familiarity and pending excerpts in that guild only", () => {
     withAllStores(() => {
@@ -4519,6 +4547,7 @@ const {
   buildMessageContext,
   buildRecapStats,
   buildRecapPrompt,
+  buildRecapSources,
 } = require("../src/daily-recap");
 
 // Minimal discord.js Collection stand-in: size / values / filter / map.
@@ -4792,6 +4821,59 @@ it("daily recap still attributes reacted bot plain text to the bot", () => {
   assert.match(top.context.join("\n"), /\[西寶\]:/);
   assert.match(buildRecapPrompt(stats, [], "測試群"), /西寶 在 #閃現/);
 });
+
+it("buildRecapSources: one source per hot message, carrying its context and quoted members", () => {
+  const msgs = [
+    recapMsg({ id: "q0", ts: 1, author: "小翔", content: "這題答案明明是苗栗" }),
+    recapMsg({ id: "q1", ts: 2, author: "西寶", bot: true, content: "📖 閱讀測驗\n劍豪的三義是什麼？\nA. 三億\nB. 苗栗", reactions: [["🅰️", 5]] }),
+    recapMsg({ id: "q2", ts: 3, author: "濤濤", content: "我投 B" }),
+  ];
+  const stats = buildRecapStats(msgs);
+  const sources = buildRecapSources(stats);
+  assert.equal(sources.length, 1);
+  assert.equal(sources[0].messageId, "q1");
+  assert.match(sources[0].text, /劍豪的三義/);
+  assert.match(sources[0].text, /我投 B/);
+  assert.match(sources[0].label, /西寶 在 #閃現/);
+  assert.deepEqual(sources[0].authorIds.sort(), ["id-小翔", "id-濤濤", "id-西寶"]);
+});
+
+it("buildProvenanceBlock: sources the reply talks about go first, nested quiz→story pointer is followed", () => {
+  const { buildProvenanceBlock } = require("../src/message-provenance");
+  const entry = {
+    kind: "今日回顧",
+    sources: [
+      { messageId: "x", label: "大哥哥 在 #聊天", text: "同母哥哥 33~38%" },
+      { messageId: "quiz-1", label: "西寶 在 #這三小", text: "劍豪的三義 題目：答案是三億？ A. 三億 B. 苗栗" },
+    ],
+  };
+  const lookup = (id) => (id === "quiz-1"
+    ? { kind: "閱讀測驗", sources: [{ label: "出題根據的故事原文", text: "劍豪把三億埋在後院" }] }
+    : null);
+  const block = buildProvenanceBlock(entry, "題目自己出錯還怪人", { lookup });
+  assert.match(block, /今日回顧/);
+  assert.ok(block.indexOf("劍豪的三義") < block.indexOf("同母哥哥"), "quiz source ranked first");
+  assert.match(block, /出題根據的故事原文[\s\S]*三億埋在後院/);
+  assert.match(block, /不要自己補選項/);
+  // Over budget → whole sources are dropped, never cut mid-text.
+  const tight = buildProvenanceBlock(entry, "題目", { lookup, budget: 60 });
+  assert.match(tight, /劍豪的三義/);
+  assert.doesNotMatch(tight, /同母哥哥/);
+  assert.equal(buildProvenanceBlock({ kind: "x", sources: [] }, "hi"), "");
+});
+
+const provenanceAsyncCases = [["findReplyProvenance walks up the reply chain to the post with provenance", async () => {
+  const { findReplyProvenance } = require("../src/message-provenance");
+  const recap = { id: "recap", reference: null };
+  const userReply = { id: "u2", reference: { messageId: "recap" }, fetchReference: async () => recap };
+  const botAnswer = { id: "b3", reference: { messageId: "u2" }, fetchReference: async () => userReply };
+  const lookup = (id) => (id === "recap" ? { kind: "今日回顧", sources: [{ text: "s" }] } : null);
+  assert.equal((await findReplyProvenance(recap, { lookup })).messageId, "recap");
+  assert.equal((await findReplyProvenance(botAnswer, { lookup })).messageId, "recap");
+  assert.equal(await findReplyProvenance(botAnswer, { lookup, maxHops: 2 }), null);
+  const broken = { id: "z", reference: { messageId: "gone" }, fetchReference: async () => { throw new Error("Unknown Message"); } };
+  assert.equal(await findReplyProvenance(broken, { lookup }), null);
+}]];
 
 it("buildMessageContext: target missing from pool returns empty (no crash)", () => {
   const target = recapMsg({ id: "ghost", ts: 9 });
@@ -5793,6 +5875,9 @@ const ogRaceCases = [
 ];
 
 (async () => {
+  for (const [name, fn] of provenanceAsyncCases) {
+    await itAsync(name, fn);
+  }
   for (const [name, fn] of memoryAsyncCases) {
     await itAsync(name, fn);
   }

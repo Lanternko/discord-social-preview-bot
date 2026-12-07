@@ -34,7 +34,9 @@ const {
   fetchGuildMessages,
   buildRecapStats,
   buildRecapPrompt,
+  buildRecapSources,
 } = require("./daily-recap");
+const { recordProvenance } = require("./message-provenance");
 const {
   BEDTIME_LOOKBACK_MS,
   buildBedtimeStoryPrompt,
@@ -114,7 +116,10 @@ const TASK_TYPES = {
       console.log(
         `[daily-recap] guild=${guild.name} stats: ${stats.totalMessages} msgs, ${stats.uniqueAuthors} authors, ${stats.topReacted.length} reacted, ${channelStats.length} active channels`,
       );
-      return buildRecapPrompt(stats, channelStats, guild.name);
+      return {
+        prompt: buildRecapPrompt(stats, channelStats, guild.name),
+        sources: buildRecapSources(stats),
+      };
     },
   },
 };
@@ -202,6 +207,30 @@ async function notifyOwnersOfFailure(client, schedule, channel, now = Date.now()
 
 // ── Task execution ──────────────────────────────────────────────────────
 
+// Pointers from the posts just sent back to what they were written from, so
+// a reply to them days later can see the originals (src/message-provenance.js).
+// A story and its quiz point at each other: arguing about the quiz needs the
+// story, and a reply to the story may be about the quiz.
+function recordPostProvenance({ guildId, channelId, taskLabel, sent, sources, story, quizMsg, quizText }) {
+  if (sent?.id && sources.length > 0) {
+    recordProvenance(sent.id, { guildId, channelId, kind: taskLabel, sources });
+  }
+  if (sent?.id && quizMsg?.id) {
+    recordProvenance(sent.id, {
+      guildId,
+      channelId,
+      kind: taskLabel,
+      sources: [{ messageId: quizMsg.id, label: "故事後面附的閱讀測驗（含答案）", text: quizText }],
+    });
+    recordProvenance(quizMsg.id, {
+      guildId,
+      channelId,
+      kind: "閱讀測驗",
+      sources: [{ messageId: sent.id, label: "出題根據的故事原文", text: story }],
+    });
+  }
+}
+
 async function executeScheduledTask(schedule, client, options = {}) {
   const { channelId, guildId, taskType, customPrompt } = schedule;
 
@@ -226,6 +255,7 @@ async function executeScheduledTask(schedule, client, options = {}) {
   let onSuccess;
   let wantsQuiz = false;
   let taskNames = [];
+  let sources = [];
   if (taskDef && taskDef.buildPrompt) {
     const built = await taskDef.buildPrompt(channel, client, schedule);
     if (built && typeof built === "object" && !Array.isArray(built)) {
@@ -233,6 +263,7 @@ async function executeScheduledTask(schedule, client, options = {}) {
       onSuccess = built.onSuccess;
       wantsQuiz = Boolean(built.quiz);
       taskNames = built.names || [];
+      sources = built.sources || [];
     } else {
       prompt = built;
     }
@@ -333,9 +364,10 @@ async function executeScheduledTask(schedule, client, options = {}) {
       options,
     );
     const quizText = quiz ? formatStoryQuiz(quiz) : null;
+    let quizMsg = null;
     if (quizText) {
       try {
-        const quizMsg = await channel.send({ content: quizText });
+        quizMsg = await channel.send({ content: quizText });
         await reactQuizOptions(quizMsg);
       } catch (quizErr) {
         console.warn(
@@ -347,6 +379,18 @@ async function executeScheduledTask(schedule, client, options = {}) {
       console.log(`[story-quiz] schedule=${schedule.id} posted=${Boolean(quizText)}`);
     }
 
+    const taskLabel = (taskDef && taskDef.label) || "排程訊息";
+    recordPostProvenance({
+      guildId,
+      channelId,
+      taskLabel,
+      sent,
+      sources,
+      story: capped,
+      quizMsg,
+      quizText,
+    });
+
     // Record this post into the channel's short-term memory so that when
     // someone @s or replies to 西寶 shortly after, she remembers having
     // posted it. TWO turns, not one: a bare assistant turn with no preceding
@@ -357,7 +401,6 @@ async function executeScheduledTask(schedule, client, options = {}) {
     // so long-term memory extraction (observation-extractor guards on
     // `!userId`) never attributes it to a member. Store the UNRESOLVED
     // `capped` text (`:name:` form), same reasoning as ai/chain.js.
-    const taskLabel = (taskDef && taskDef.label) || "排程訊息";
     recordAITurn(
       channelId,
       "user",
