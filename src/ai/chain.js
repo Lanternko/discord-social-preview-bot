@@ -29,6 +29,7 @@ const {
   GLM_MODEL,
   GLM_BASE_URL,
   GLM_TIMEOUT_MS,
+  GLM_HEDGE_MS,
   GLM_REASONING_EFFORT,
   GLM_PROVIDER_ORDER,
   DEEPSEEK_API_KEY,
@@ -261,6 +262,7 @@ function buildGlmPrimary() {
   return [{
     label: `glm:${GLM_MODEL}`,
     options,
+    hedgeAfterMs: GLM_HEDGE_MS,
     call: (turns, persona, maxTokens) => callOpenAI(turns, persona, maxTokens, options),
   }];
 }
@@ -751,8 +753,16 @@ function applyScreen(screen, key, result) {
 // `failures`, when given, collects one { label, kind } per provider that did
 // not answer (kind "cooling_down" for skipped ones) so a caller can say WHY the
 // chain came up empty instead of guessing.
+//
+// An entry with `hedgeAfterMs` that hasn't answered by then gets the next
+// entry started alongside it; whichever answers ok first wins. GLM's slow
+// tail is gateway variance, not load (2026-12-07: p90 9 s on group-context
+// prompts, 14% of those hit the 12 s timeout), so waiting it out wastes the
+// user's time while DeepSeek would answer in 2-3 s.
 async function runProviderChain(chain, turns, persona, maxTokens, { screen, failures } = {}) {
-  for (const provider of chain) {
+  const ctx = { turns, persona, maxTokens, screen, failures };
+  for (let i = 0; i < chain.length; i++) {
+    const provider = chain[i];
     const key = circuitKeyOf(provider);
     if (!isProviderAvailable(key)) {
       console.log(`[ai] skip cooling-down provider=${key}`);
@@ -760,21 +770,92 @@ async function runProviderChain(chain, turns, persona, maxTokens, { screen, fail
       continue;
     }
 
-    const result = applyScreen(screen, key, await provider.call(turns, persona, maxTokens));
-
-    if (result && result.ok) {
-      recordProviderSuccess(key);
-      return { provider, text: result.text };
+    const backup = hedgeBackupFor(provider, chain[i + 1]);
+    if (!backup) {
+      const won = await attemptProvider(provider, ctx);
+      if (won) return won;
+      continue;
     }
 
-    const failure = result ?? { kind: "unknown" };
-    const cooldownMs = recordProviderFailure(key, failure);
-    failures?.push({ label: key, kind: failure.kind });
-    console.warn(
-      `[ai] provider failed label=${key} kind=${failure.kind} cooldownMs=${cooldownMs}`,
-    );
+    const { won, backupStarted } = await runHedged(provider, backup, ctx);
+    if (won) return won;
+    if (backupStarted) i += 1; // the backup already had its turn
   }
   return null;
+}
+
+// The entry to race against `provider`, or null when it shouldn't hedge.
+function hedgeBackupFor(provider, next) {
+  if (!(provider.hedgeAfterMs > 0) || !next) return null;
+  return isProviderAvailable(circuitKeyOf(next)) ? next : null;
+}
+
+// One provider call plus its circuit-breaker bookkeeping. Never throws: under
+// a hedge the loser settles after we've moved on, and a rejection there would
+// be unhandled.
+async function attemptProvider(provider, { turns, persona, maxTokens, screen, failures }) {
+  const key = circuitKeyOf(provider);
+  let raw;
+  try {
+    raw = await provider.call(turns, persona, maxTokens);
+  } catch (err) {
+    raw = { ok: false, kind: "unknown", detail: err?.message };
+  }
+  const result = applyScreen(screen, key, raw);
+
+  if (result && result.ok) {
+    recordProviderSuccess(key);
+    return { provider, text: result.text };
+  }
+
+  const failure = result ?? { kind: "unknown" };
+  const cooldownMs = recordProviderFailure(key, failure);
+  failures?.push({ label: key, kind: failure.kind });
+  console.warn(
+    `[ai] provider failed label=${key} kind=${failure.kind} cooldownMs=${cooldownMs}`,
+  );
+  return null;
+}
+
+const HEDGE_PENDING = Symbol("hedge-pending");
+
+// Gives `primary` hedgeAfterMs to answer; past that, races `backup` against
+// it. The loser keeps running and still settles its circuit state.
+async function runHedged(primary, backup, ctx) {
+  const primaryRun = attemptProvider(primary, ctx);
+  let timer;
+  const deadline = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(HEDGE_PENDING), primary.hedgeAfterMs);
+  });
+  const early = await Promise.race([primaryRun, deadline]);
+  clearTimeout(timer);
+  if (early !== HEDGE_PENDING) {
+    return { won: early, backupStarted: false };
+  }
+
+  const primaryKey = circuitKeyOf(primary);
+  const backupKey = circuitKeyOf(backup);
+  console.log(
+    `[ai] hedge start primary=${primaryKey} backup=${backupKey} afterMs=${primary.hedgeAfterMs}`,
+  );
+  const won = await firstOk([primaryRun, attemptProvider(backup, ctx)]);
+  console.log(
+    `[ai] hedge result winner=${won ? circuitKeyOf(won.provider) : "none"}`,
+  );
+  return { won, backupStarted: true };
+}
+
+// Resolves with the first non-null result, or null once all came back null.
+function firstOk(runs) {
+  return new Promise((resolve) => {
+    let pending = runs.length;
+    for (const run of runs) {
+      run.then((result) => {
+        if (result) resolve(result);
+        else if (--pending === 0) resolve(null);
+      });
+    }
+  });
 }
 
 // Discord reply reference: when the @ is itself a reply to a specific message,

@@ -106,6 +106,7 @@
 | `GLM_MODEL` | `zai/glm-5.3-flash` | Gateway 上的 model id |
 | `GLM_BASE_URL` | `https://ai-gateway.vercel.sh/v1/chat/completions` | OpenAI 相容端點 |
 | `GLM_TIMEOUT_MS` | `12000` | 故意比 DeepSeek 短：卡住就交給 DeepSeek，不讓人等 25 秒 |
+| `GLM_HEDGE_MS` | `6000` | GLM 這麼久沒回就同時打下一層，先回的贏；`0` 關閉 |
 | `GLM_REASONING_EFFORT` | `high` | 盲測時的設定；空字串 = API 預設 |
 | `AI_TIMEOUT_MS` | `8000` | Per-call API timeout. Reads legacy `GEMINI_TIMEOUT_MS` if unset |
 | `DEEPSEEK_CHAT_TIMEOUT_MS` | `40000` | @ 聊天鏈裡 DeepSeek 那幾層的逾時（owner flash/pro、guild key）。flash 慢的那幾則是在想（1500～4750 reasoning tokens、~190 tok/s），`AI_TIMEOUT_MS` 25 s 會在快寫完時砍掉。故事技能再拉到 60 s（`STORY_CHAT_DEEPSEEK_TIMEOUT_MS`，寫在 story.js）；等待期間有「正在輸入」提示 |
