@@ -2,6 +2,7 @@ const { updateSchedule } = require("./schedule-store");
 const { trimDescription, sanitizeName, humanReactionCount } = require("./utils");
 const { collectFromMessage } = require("./ai/vision");
 const { buildStoryQuizBlock } = require("./story-quiz");
+const { buildStoryPollBlock } = require("./story-poll");
 const { languageSpec } = require("./reply-language");
 
 const BEDTIME_LOOKBACK_MS = 18 * 60 * 60 * 1000;
@@ -390,6 +391,7 @@ function buildBedtimeStoryPrompt({
   rng = Math.random,
   selection = null,
   quiz = false,
+  poll = false,
   language,
 }) {
   const dateKey = localDateKey(now, schedule?.timezone || "Asia/Taipei");
@@ -403,13 +405,14 @@ function buildBedtimeStoryPrompt({
     buildStoryCraftBlock({ guildName, mode: "scheduled", language, rng }),
     "",
     buildStoryIngredientsBlock({ ingredients, activeChannels }),
-    ...(quiz ? [buildStoryQuizBlock()] : []),
+    ...(quiz ? [buildStoryQuizBlock()] : poll ? [buildStoryPollBlock()] : []),
   ].join("\n");
 
   return {
     prompt,
     dateKey,
     quiz,
+    poll: !quiz && poll,
     ingredientCount: ingredients.length,
     sources: buildStoryIngredientSources(ingredients),
     buffet: ingredients.map(
