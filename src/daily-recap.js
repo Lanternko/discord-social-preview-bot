@@ -1,3 +1,4 @@
+const memoryPrefs = require("./memory-preferences");
 // Fetches the past 24 h of messages from ALL text channels in a guild and
 // builds recap stats for the scheduler's `daily_recap` task type.
 
@@ -48,7 +49,7 @@ async function fetchChannelMessages(channel, lookbackMs = LOOKBACK_MS) {
         reachedCutoff = true;
         break;
       }
-      messages.push(msg);
+      if (memoryPrefs.canUseMessage(msg, channel.guildId ?? msg.guildId)) messages.push(msg);
     }
 
     if (reachedCutoff) break;
@@ -58,13 +59,13 @@ async function fetchChannelMessages(channel, lookbackMs = LOOKBACK_MS) {
   return messages;
 }
 
-async function fetchGuildMessages(guild, lookbackMs = LOOKBACK_MS) {
+async function fetchGuildMessages(guild, lookbackMs = LOOKBACK_MS, destinationId = null) {
   // Gather all text-based channels the bot can see.
   const textChannels = guild.channels.cache.filter(
     (ch) =>
       (ch.type === ChannelType.GuildText ||
         ch.type === ChannelType.GuildAnnouncement) &&
-      ch.viewable,
+      ch.viewable && (ch.id === destinationId || require("./memory-access").publicSource(ch, guild)),
   );
 
   const allMessages = [];

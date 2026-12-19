@@ -1,3 +1,4 @@
+const memoryPrefs = require("../memory-preferences");
 const {
   getUserProfile,
   getPendingInteractions,
@@ -220,6 +221,7 @@ function isStableObservation(obs) {
 }
 
 async function maybeExtractObservations(guildId, userId, displayName, runChain, deps = null) {
+  const version = memoryPrefs.revision(guildId);
   if (!guildId || !userId || !runChain) return;
   if (!shouldExtract(guildId, userId)) return;
 
@@ -233,6 +235,7 @@ async function maybeExtractObservations(guildId, userId, displayName, runChain, 
 
     const turns = buildExtractionTurns(pending);
     const gate = await runGate("user_trait", USER_TRAIT_GATE_QUESTION, turns[0].content, deps?.gate);
+    if (version !== memoryPrefs.revision(guildId)) return;
     if (gateSkips(gate)) {
       console.log(`[observation-extractor] user=${userId} llm=skipped from=${pending.length} pending${formatGate(gate)}`);
       clearPending(guildId, userId);
@@ -243,6 +246,7 @@ async function maybeExtractObservations(guildId, userId, displayName, runChain, 
       EXTRACTION_PERSONA,
       EXTRACT_MAX_TOKENS,
     );
+    if (version !== memoryPrefs.revision(guildId)) return;
 
     if (!result) {
       console.warn("[observation-extractor] chain exhausted, skipping extraction");
@@ -586,6 +590,7 @@ function countItems(items) {
 }
 
 async function maybeConsolidateProfile(guildId, userId, runChain) {
+  const version = memoryPrefs.revision(guildId);
   if (!guildId || !userId || !runChain) return;
   if (!shouldConsolidate(guildId, userId)) return;
 
@@ -598,6 +603,7 @@ async function maybeConsolidateProfile(guildId, userId, runChain) {
     if (!entry || (entry.observations?.length ?? 0) === 0) return;
 
     const { result, items, consumed } = await runConsolidation(entry, runChain);
+    if (version !== memoryPrefs.revision(guildId)) return;
     if (!result) {
       console.warn("[consolidate] chain exhausted, skipping consolidation");
       return;
@@ -908,6 +914,7 @@ function countGuildItems(items) {
 }
 
 async function maybeGuildExtract(guildId, guildName, runChain, deps = null) {
+  const version = memoryPrefs.revision(guildId);
   if (!guildId || !runChain) return;
   if (!shouldGuildExtract(guildId)) return;
 
@@ -921,12 +928,14 @@ async function maybeGuildExtract(guildId, guildName, runChain, deps = null) {
     const lines = flattenGuildPending(pending);
     const turns = buildGuildExtractionTurns(lines);
     const gate = await runGate("guild_trait", GUILD_TRAIT_GATE_QUESTION, turns[0].content, deps?.gate);
+    if (version !== memoryPrefs.revision(guildId)) return;
     if (gateSkips(gate)) {
       console.log(`[guild-extract] guild=${guildId} llm=skipped from=${lines.length} lines${formatGate(gate)}`);
       clearPendingContexts(guildId);
       return;
     }
     const result = await runChain(turns, GUILD_EXTRACTION_PERSONA, EXTRACT_MAX_TOKENS);
+    if (version !== memoryPrefs.revision(guildId)) return;
 
     if (!result) {
       console.warn("[guild-extract] chain exhausted, skipping");
@@ -953,6 +962,7 @@ async function maybeGuildExtract(guildId, guildName, runChain, deps = null) {
 }
 
 async function maybeGuildConsolidate(guildId, runChain) {
+  const version = memoryPrefs.revision(guildId);
   if (!guildId || !runChain) return;
   if (!shouldGuildConsolidate(guildId)) return;
 
@@ -964,6 +974,7 @@ async function maybeGuildConsolidate(guildId, runChain) {
     if (!entry || (entry.observations?.length ?? 0) === 0) return;
 
     const { result, items, consumed } = await runGuildConsolidation(entry, runChain, [], guildId);
+    if (version !== memoryPrefs.revision(guildId)) return;
     if (!result) {
       console.warn("[guild-consolidate] chain exhausted, skipping");
       return;

@@ -49,6 +49,9 @@
 |---|---|
 | `/help` | 功能與設定說明 |
 | `/voice` | 讓西寶用語音回答 |
+| `/memory off`、`on`、`status` | 清除並持續停用、重新開啟、查看設定（各伺服器獨立） |
+| `/memory event text:週六兩點在車站集合` | 記下目前頻道或討論串的共同事件，其他成員也能查詢 |
+| `/memory search query:集合` | 私下搜尋自己的個人問答。可指定來源頻道，選 `events:true` 改查該處的共同事件 |
 | `/memory show\|guild\|forget-me` | 查看西寶對你、對這個群的記憶；`forget-me` 刪除你在該伺服器的記憶、對話紀錄與活躍度統計 |
 | `/servers` | bot 加入了幾個伺服器 |
 

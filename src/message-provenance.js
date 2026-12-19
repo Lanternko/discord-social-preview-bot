@@ -1,3 +1,4 @@
+const memoryPrefs = require("./memory-preferences");
 // Message provenance — a pointer from one of 西寶's scheduled posts (daily
 // recap, bedtime story, its quiz) back to the material she wrote it from.
 //
@@ -88,7 +89,7 @@ function cleanSource(source) {
 // kind: what the post is, in words the model reads（「今日回顧」「床邊故事」）.
 function recordProvenance(messageId, { guildId, channelId, kind, sources = [] } = {}, now = Date.now()) {
   if (!messageId || !guildId) return false;
-  const cleaned = sources.map(cleanSource).filter(Boolean);
+  const cleaned = sources.map(cleanSource).filter(s => s && s.authorIds.every(id => memoryPrefs.allowed(guildId, id)));
   if (cleaned.length === 0) return false;
   const store = load();
   store[messageId] = { guildId, channelId: channelId || null, kind: kind || "排程訊息", createdAt: now, sources: cleaned };
@@ -180,6 +181,8 @@ async function findReplyProvenance(referenced, options = {}) {
   const lookup = options.lookup || getProvenance;
   let current = referenced;
   for (let i = 0; current && i < hops; i++) {
+    if (options.channelId && current.channelId !== options.channelId) return null;
+    if (!memoryPrefs.canUseMessage(current, options.guildId)) return null;
     const entry = lookup(current.id);
     if (entry) return { messageId: current.id, entry };
     if (!current.reference?.messageId || typeof current.fetchReference !== "function") return null;

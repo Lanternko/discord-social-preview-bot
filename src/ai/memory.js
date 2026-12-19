@@ -1,3 +1,6 @@
+const memoryPrefs = require("../memory-preferences");
+const { semanticScores } = require("./semantic-search");
+const { searchTerms } = require("./memory-search");
 const { inScope, selectConversation } = require("./conversation-recall");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -51,7 +54,7 @@ function cleanContent(content) {
 }
 
 function appendDistillTurn(channelId, role, content, meta) {
-  if (!channelId || !role) return;
+  if (!channelId || !role || !memoryPrefs.allowed(meta.guildId, meta.userId)) return;
   const clean = cleanContent(content);
   if (!clean) return;
 
@@ -190,16 +193,24 @@ function getChannelAIHistory(channelId) {
 
 // On ordinary turns use only the live window. Explicit recall can also search
 // retained pairs after restart. The log is already capped and erased in place.
-function getConversationContext({ guildId, channelId, userId, scope, recall, now = Date.now(), ...options }) {
+function scopedPairs({ guildId, channelId, userId, scope, recall, eventsOnly, now = Date.now() }) {
+  if (!userId || !memoryPrefs.allowed(guildId, userId)) return [];
   cleanupAIConversationHistory();
   const live = aiConversationHistory.get(channelId)?.turns || [];
   const log = recall && guildId && scope.kind !== "guild" ? loadDistillLog().channels[channelId] : null;
   const durable = log?.guildId === guildId && Array.isArray(log?.turns);
   const turns = durable ? log.turns : live;
   const pairs = [];
-  for (let i = turns.length - 2; i >= 0; i--) {
+  for (let i = turns.length - 1; i >= 0; i--) {
     const user = turns[i], reply = turns[i + 1];
-    if (user.role !== "user" || reply.role !== "assistant") continue;
+    if (!memoryPrefs.allowed(guildId, user.userId, user.at)) continue;
+    if (user.scope?.members?.some(id => !memoryPrefs.allowed(guildId, id, user.at))) continue;
+    if (user.role === "event" && user.userId && user.scope?.kind === "channel" && durable && scope.kind === "channel" &&
+        user.at >= now - AI_TURN_LOG_RETENTION_MS && typeof user.content === "string") {
+      pairs.push([user, { content: "" }]);
+      continue;
+    }
+    if (eventsOnly || user.role !== "user" || reply?.role !== "assistant") continue;
     if (!durable && user.guildId !== guildId) continue;
     if (!(user.at >= now - AI_TURN_LOG_RETENTION_MS)) continue;
     // Scheduled posts stay visible in live channel chat only. They have no
@@ -208,17 +219,43 @@ function getConversationContext({ guildId, channelId, userId, scope, recall, now
       && (scope.kind === "personal" || scope.kind === "channel");
     if (!scheduled && !inScope(user, scope, userId)) continue;
     if (typeof user.content !== "string" || typeof reply.content !== "string") continue;
-    const recent = !durable || i >= turns.length - live.length;
+    const recent = !durable || live.some(t => t.role === "user" && t.userId === user.userId &&
+      t.content === user.content && inScope(t, scope, userId));
     pairs.push([{ ...user, recent }, reply]);
   }
-  return selectConversation({ pairs, scope, recall, ...options });
+  return pairs;
+}
+
+function getConversationContext(options) {
+  return selectConversation({ ...options, pairs: scopedPairs(options) });
+}
+
+async function lookupConversation(options, encode = semanticScores) {
+  const pairs = scopedPairs(options);
+  const exact = selectConversation({ ...options, pairs });
+  if (!options.recall || exact.hits || !pairs.length || !options.maxChars) return exact;
+  const terms = searchTerms(options.query).join(" ");
+  if (!terms) return exact;
+  const version = memoryPrefs.revision(options.guildId);
+  const pool = pairs.slice(0, 24);
+  const scores = await encode(terms, pool.map(([u, r]) => {
+    const question = u.content.replace(/^<sender [^\n]*\n/, "").slice(0, 85);
+    return r.content ? question + " " + r.content.slice(0, 34) : question;
+  }));
+  if (version !== memoryPrefs.revision(options.guildId)) return getConversationContext(options);
+  const best = scores.indexOf(Math.max(...scores));
+  if (best < 0 || scores[best] < 0.52) return exact;
+  return selectConversation({ ...options, pairs, semanticHit: pool[best][0] });
 }
 
 function recordAITurn(channelId, role, content, maxTurns, meta = {}) {
+  if (!memoryPrefs.allowed(meta.guildId, meta.userId)) return;
   recordTurns(channelId, maxTurns, [{ role, content, ...meta }]);
 }
 
 function recordExchange(channelId, guildId, maxTurns, question, answer) {
+  if (!memoryPrefs.allowed(guildId, question.userId) ||
+      question.scope?.members?.some(id => !memoryPrefs.allowed(guildId, id))) return;
   recordTurns(channelId, maxTurns, [
     { ...question, role: "user", guildId },
     { ...answer, role: "assistant", guildId },
@@ -277,6 +314,7 @@ module.exports = {
   cleanupAIConversationHistory,
   getChannelAIHistory,
   getConversationContext,
+  lookupConversation,
   recordAITurn,
   recordExchange,
   recordDistillTurn,

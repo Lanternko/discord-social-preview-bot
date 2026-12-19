@@ -6,11 +6,14 @@
 
 ```bash
 npm ci
+npm run memory:setup
 npx playwright install chromium
 npx playwright install-deps chromium
 cp .env.example .env   # fill in DISCORD_TOKEN
 npm start
 ```
+
+每次安裝依賴後，需在實際執行目錄跑 `npm run memory:setup` 安裝約 130 MiB 的本機語意模型。模型缺失時只有文字及錯字搜尋。測試機可用 `TEST_MEMORY_MODEL=true npm run test:memory` 驗證。新增的 /memory 子指令在 Bot 重啟後由既有註冊流程更新。
 
 ## Production deployment
 

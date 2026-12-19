@@ -4,6 +4,10 @@
 
 `node scripts/check-docs.js` 獨立檢查文件連結與架構索引，CI 也會執行。
 
+## 記憶功能
+
+`npm run test:memory` 在臨時目錄用合成訊息測試刪除、停用、重啟、事件、撤權與語意門檻。要測試真實本機模型，在 `npm ci` 後執行 `npm run memory:setup`，再執行 `TEST_MEMORY_MODEL=true npm run test:memory`。模型存放在 node_modules 的快取中，每次重裝相依套件後需重跑設定。校驗值與固定版本見 [setup-memory-model.js](../scripts/setup-memory-model.js)。
+
 ## `npm test` runs all of them
 
 ```bash

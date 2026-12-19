@@ -7,7 +7,7 @@
   "type": "commonjs",
   "scripts": {
     "start": "node src/index.js",
-    "test": "npm run test:pure && npm run test:routing && npm run test:circuit && npm run test:voice && npm run test:skills && npm run test:translation",
+    "test": "npm run test:pure && npm run test:routing && npm run test:circuit && npm run test:voice && npm run test:skills && npm run test:translation && npm run test:memory",
     "test:translation": "node scripts/smoke-translation.js",
     "eval:translation": "node scripts/eval-translation.js",
     "eval:translation-filter": "node scripts/eval-translation-filter.js",
@@ -15,12 +15,15 @@
     "test:routing": "node scripts/routing-smoke.js && node scripts/smoke-spoiler.js",
     "test:circuit": "node scripts/smoke-ai-circuit.js",
     "test:voice": "node scripts/smoke-voice.js",
-    "test:skills": "node scripts/smoke-skills.js"
+    "test:skills": "node scripts/smoke-skills.js",
+    "memory:setup": "node scripts/setup-memory-model.js",
+    "test:memory": "node scripts/smoke-memory.js"
   },
   "engines": {
     "node": ">=24"
   },
   "dependencies": {
+    "@huggingface/transformers": "3.8.1",
     "discord.js": "^14.27.0",
     "dotenv": "^16.4.5",
     "node-cron": "^4.2.1",
@@ -34,5 +37,8 @@
     "discord.js": {
       "undici": "6.29.0"
     }
+  },
+  "allowScripts": {
+    "onnxruntime-node": false
   }
 }

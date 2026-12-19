@@ -1,3 +1,4 @@
+const memoryPrefs = require("./memory-preferences");
 const fs = require("node:fs");
 const path = require("node:path");
 const { sanitizeName } = require("./utils");
@@ -117,6 +118,7 @@ function capText(text, limit) {
 // group-context re-reads, direct + later passive overlap) is the only certain
 // duplicate. Entries without a messageId are never deduped.
 function appendPendingInteraction(guildId, userId, displayName, userText, assistantText, meta = {}) {
+  if (!memoryPrefs.allowed(guildId, userId, meta.at)) return false;
   if (!guildId || !userId) return false;
   const data = load();
   if (!data[guildId]) data[guildId] = {};
@@ -165,6 +167,7 @@ function clearPending(guildId, userId) {
 }
 
 function getUserProfile(guildId, userId) {
+  if (!memoryPrefs.allowed(guildId, userId)) return null;
   if (!guildId || !userId) return null;
   const data = load();
   return data[guildId]?.[userId] ?? null;
@@ -399,6 +402,7 @@ function profileTextOf(entry, now = Date.now()) {
 }
 
 function appendObservations(guildId, userId, displayName, observations) {
+  if (!memoryPrefs.allowed(guildId, userId)) return false;
   if (!guildId || !userId) return;
   if (!Array.isArray(observations) || observations.length === 0) return;
 
@@ -446,6 +450,7 @@ function appendObservations(guildId, userId, displayName, observations) {
 }
 
 function setConsolidatedProfile(guildId, userId, profileText) {
+  if (!memoryPrefs.allowed(guildId, userId)) return false;
   if (!guildId || !userId) return;
   const data = load();
   const entry = data[guildId]?.[userId];
@@ -503,6 +508,7 @@ function freshObservations(observations) {
 // audited (which "plank" got swapped, and when). `consumed` = { offered,
 // cited } observation texts; see carryObservations.
 function setProfileItems(guildId, userId, items, consumed = null) {
+  if (!memoryPrefs.allowed(guildId, userId)) return false;
   if (!guildId || !userId) return;
   const data = load();
   const entry = data[guildId]?.[userId];
@@ -579,6 +585,7 @@ function isAliasDenied(entry, alias) {
 }
 
 function denyAlias(guildId, userId, displayName, alias, meta = {}) {
+  if (!memoryPrefs.allowed(guildId, userId)) return false;
   if (!guildId || !userId) return false;
   const clean = sanitizeAlias(alias);
   if (!clean) return false;
@@ -599,6 +606,7 @@ function denyAlias(guildId, userId, displayName, alias, meta = {}) {
 }
 
 function allowAlias(guildId, userId, alias) {
+  if (!memoryPrefs.allowed(guildId, userId)) return false;
   const entry = guildId && userId ? load()[guildId]?.[userId] : null;
   const clean = sanitizeAlias(alias);
   if (!entry || !clean || !isAliasDenied(entry, clean)) return false;
@@ -613,9 +621,10 @@ function deniedAliases(entry) {
 }
 
 function recordAliasEvidence(guildId, userId, displayName, alias, evidence) {
+  if (!memoryPrefs.allowed(guildId, userId)) return false;
   if (!guildId || !userId) return false;
   const clean = sanitizeAlias(alias);
-  const incoming = sanitizeAliasEvidence(evidence);
+  const incoming = sanitizeAliasEvidence(evidence).filter(e => memoryPrefs.allowed(guildId, e.speakerId, e.at));
   if (!clean || incoming.length === 0) return false;
 
   const data = load();
@@ -778,7 +787,7 @@ function listUserProfiles(guildId) {
   if (!guildId) return [];
   const data = load();
   const entries = data[guildId] || {};
-  return Object.entries(entries).map(([userId, entry]) => ({
+  return Object.entries(entries).filter(([id]) => memoryPrefs.allowed(guildId, id)).map(([userId, entry]) => ({
     userId,
     ...entry,
   }));

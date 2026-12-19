@@ -1,3 +1,4 @@
+const memoryPrefs = require("../memory-preferences");
 // Fetches recent channel messages so 西寶 can see what the group is talking
 // about, not just the message that @ed her. Without this she has no idea what
 // "起床重睡" or any sticker means because she only ever sees the @-message.
@@ -25,6 +26,7 @@ async function fetchGroupContext(channel, count, beforeMessageId, botUserId) {
   // discord.js Collection iterates newest-first; filter, cap, then reverse to
   // chronological so the model reads them in the order they were sent.
   for (const m of messages.values()) {
+    if (!memoryPrefs.canUseMessage(m, channel.guildId ?? m.guildId)) continue;
     const isSelf = Boolean(botUserId && m.author?.id === botUserId);
     const isLinkPreview = isSelf && Boolean(extractEmbedContext(m));
     // Keep the bot's external-link previews because their rich embeds contain

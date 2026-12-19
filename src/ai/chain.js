@@ -1,3 +1,5 @@
+const memoryPrefs = require("../memory-preferences");
+const { canReadSource } = require("../memory-access");
 const {
   AI_PROVIDER_FORCE,
   AI_LONG_TERM_MEMORY_ENABLED,
@@ -57,7 +59,7 @@ const { findReplyProvenance, buildProvenanceBlock } = require("../message-proven
 const { getTierConfig, TIER_REQUIRES_KEY } = require("../tier-config");
 const { isDeepSeekPeak } = require("./peak-hours");
 const { buildUserTurn } = require("./persona");
-const { getConversationContext, recordExchange } = require("./memory");
+const { lookupConversation, recordExchange } = require("./memory");
 const { conversationScope, wantsRecall } = require("./conversation-recall");
 const { t, allVariants } = require("../system-text");
 const {
@@ -869,7 +871,9 @@ async function fetchReferencedMessage(message) {
   if (!message?.reference?.messageId) return null;
   if (typeof message.fetchReference !== "function") return null;
   try {
-    return await message.fetchReference();
+    const ref = await message.fetchReference();
+    if (ref?.channelId && ref.channelId !== message.channelId) return null;
+    return memoryPrefs.canUseMessage(ref, message.guildId) ? ref : null;
   } catch (err) {
     // Referenced message deleted / unfetchable — skip silently.
     console.log(`[ai] reply reference unresolved: ${err.message}`);
@@ -891,9 +895,9 @@ async function generateAIReply(message, userText, options = {}) {
     // user-authored Discord text, so it goes in as a user turn beside the group
     // context — never into the system prompt.
     extraUserContext = "",
-    recordMemory = true,
-    includeHistory = true,
-    includeContext = true,
+    recordMemory: shouldRecord = true,
+    includeHistory: useHistory = true,
+    includeContext: useContext = true,
     includeEmojiPrompt = true,
     resolveEmojis = true,
     // Name→entry map of the stickers 西寶 may post, built by the CALLER
@@ -908,6 +912,12 @@ async function generateAIReply(message, userText, options = {}) {
     reactionSink = null,
     providerOptions = {},
   } = options;
+  const version = memoryPrefs.revision(message.guildId);
+  const enabled = memoryPrefs.canUseMessage(message);
+  const recordMemory = enabled && shouldRecord;
+  const includeHistory = enabled && useHistory;
+  const includeContext = enabled && useContext;
+  const current = () => version === memoryPrefs.revision(message.guildId);
   const tierConfig = getTierConfig(message.guildId);
 
   // 「別叫我X」 said to 西寶 is recorded before anything is assembled, so the
@@ -947,10 +957,18 @@ async function generateAIReply(message, userText, options = {}) {
     remaining -= block.length;
     return block;
   };
-  const conversation = includeHistory && includeContext && scope.kind !== "guild"
-    ? getConversationContext({
+  // Shared history needs the same read checks as slash search, even if the
+  // member can post to the channel but cannot see earlier messages.
+  const canRead = includeHistory && includeContext && scope.kind !== "guild" &&
+    (personal || await canReadSource({
+      guild: message.guild, guildId: message.guildId, user: message.author, channelId: message.channelId,
+    }, message.channelId));
+  const conversation = canRead
+    ? await lookupConversation({
         guildId: message.guildId, channelId: message.channelId, userId: message.author?.id,
-        scope, query: userText, recall: recalling && AI_LONG_TERM_MEMORY_ENABLED,
+        scope, query: userText,
+        eventsOnly: scope.kind === "channel" && /共同事件|共同行程/.test(userText),
+        recall: recalling && AI_LONG_TERM_MEMORY_ENABLED,
         maxTurns: tierConfig.memoryMaxTurns, maxHits: AI_MEMORY_RECALL_LIMIT,
         maxChars: Math.floor(remaining * 0.55),
       })
@@ -1012,7 +1030,7 @@ async function generateAIReply(message, userText, options = {}) {
   let groupContextSize = 0;
   let groupContextLines = null;
   let groupBlock = "";
-  if (includeContext && !recalling && localContext && tierConfig.groupContextCount > 0 && message.channel) {
+  if (includeContext && !recalling && localContext && (personal || canRead) && tierConfig.groupContextCount > 0 && message.channel) {
     const ctx = await fetchGroupContext(
       message.channel,
       tierConfig.groupContextCount,
@@ -1154,9 +1172,9 @@ async function generateAIReply(message, userText, options = {}) {
   // instead of from her own summary of them (src/message-provenance.js).
   let provenanceBlock = "";
   if (referenced) {
-    const found = await findReplyProvenance(referenced);
-    if (found) {
-      provenanceBlock = buildProvenanceBlock(found.entry, userText);
+    const found = await findReplyProvenance(referenced, { channelId: message.channelId, guildId: message.guildId });
+    if (found && found.entry.guildId === message.guildId && found.entry.channelId === message.channelId) {
+      provenanceBlock = take(buildProvenanceBlock(found.entry, userText));
       console.log(`[provenance] reply-chain hit message=${found.messageId} kind=${found.entry.kind} chars=${provenanceBlock.length}`);
     }
   }
@@ -1172,8 +1190,9 @@ async function generateAIReply(message, userText, options = {}) {
   }
   // Skill material sits in front of the group context: it is background the
   // story draws on, while the group context is the immediate scene.
-  if (extraUserContext) {
-    turns = [{ role: "user", content: extraUserContext }, ...turns];
+  const material = enabled ? take(extraUserContext) : "";
+  if (material) {
+    turns = [{ role: "user", content: material }, ...turns];
   }
   if (compareBlock) {
     turns.splice(turns.length - 1, 0, { role: "user", content: compareBlock });
@@ -1194,6 +1213,7 @@ async function generateAIReply(message, userText, options = {}) {
     turns.splice(turns.length - 1, 0, { role: "user", content: replyBlock });
   }
 
+  if (!current()) return null;
   const result = await runProviderChain(
     guildChain,
     turns,
@@ -1201,6 +1221,7 @@ async function generateAIReply(message, userText, options = {}) {
     Math.max(tierConfig.maxTokens, minTokens),
     { screen: screenPersonaReply },
   );
+  if (!current()) return null;
   if (result) {
     // Before the cap and before memory, so the next turn never sees (and
     // copies) a Simplified character from 西寶's own previous reply.
@@ -1233,7 +1254,7 @@ async function generateAIReply(message, userText, options = {}) {
     }
     const isPremium = isGuildKeyUsable(message.guildId) || DEEPSEEK_PREMIUM_GUILD_IDS.includes(message.guildId);
     console.log(
-      `[ai] used ${result.provider.label} tier=${tierConfig.tier} premium=${isPremium} len=${result.text.length} history_before=${history.length} scope=${scope.kind} recall_hits=${conversation.hits} memory_chars=${AI_MEMORY_CONTEXT_CHARS - remaining} group_ctx=${groupContextSize} target_ctx=${targetCtxSize} compare_ctx=${compareCtxSize} details=${detailCtxSize} reply_ctx=${replyBlock ? 1 : 0} provenance=${provenanceBlock ? 1 : 0} images=${images.length} roster=${roster.length} profile=${profileBlock ? 1 : 0} extra_ctx=${extraUserContext ? extraUserContext.length : 0}`,
+      `[ai] used ${result.provider.label} tier=${tierConfig.tier} premium=${isPremium} len=${result.text.length} history_before=${history.length} scope=${scope.kind} recall_hits=${conversation.hits} memory_chars=${AI_MEMORY_CONTEXT_CHARS - remaining} group_ctx=${groupContextSize} target_ctx=${targetCtxSize} compare_ctx=${compareCtxSize} details=${detailCtxSize} reply_ctx=${replyBlock ? 1 : 0} provenance=${provenanceBlock ? 1 : 0} images=${images.length} roster=${roster.length} profile=${profileBlock ? 1 : 0} extra_ctx=${material.length}`,
     );
 
     if (AI_LONG_TERM_MEMORY_ENABLED && recordMemory) {

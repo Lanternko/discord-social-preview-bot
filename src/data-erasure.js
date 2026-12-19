@@ -1,3 +1,4 @@
+const memoryPrefs = require("./memory-preferences");
 // Erasing stored data, for one member (/memory forget-me, forget-user) or a
 // whole guild (the bot was removed — see data-retention.js). Each store owns
 // its own delete; this file only knows which stores hold what, so a new
@@ -22,6 +23,8 @@ const provenance = require("./message-provenance");
 // lines in excerpts stored before those carried a user id.
 function eraseUserData(guildId, userId, knownNames = []) {
   if (!guildId || !userId) return { any: false };
+  memoryPrefs.invalidate(guildId);
+  require("./ai/alias-extractor").clearGuildBuffer(guildId);
   const profileEntry = userProfiles.getUserProfile(guildId, userId);
   const familiarityEntry = familiarity.deleteUserFamiliarity(guildId, userId);
   const names = [...knownNames, profileEntry?.name, familiarityEntry?.name];
@@ -44,6 +47,7 @@ function eraseUserData(guildId, userId, knownNames = []) {
 // One row per store holding per-guild data: how to list the guilds it knows
 // and how to drop one. `erase` returns a count (or boolean) of what went.
 const GUILD_STORES = [
+  { name: "memoryPreferences", list: memoryPrefs.listGuildIds, erase: memoryPrefs.deleteGuild },
   { name: "userProfiles", list: userProfiles.listGuildIds, erase: userProfiles.deleteGuildUserProfiles },
   { name: "guildProfile", list: guildProfiles.listGuildIds, erase: guildProfiles.deleteGuildProfile },
   { name: "familiarity", list: familiarity.listGuildIds, erase: familiarity.deleteGuildFamiliarity },
@@ -59,6 +63,8 @@ const GUILD_STORES = [
 // scheduler and the caller has to stop them.
 function eraseGuildData(guildId) {
   if (!guildId) return { any: false, removedSchedules: [] };
+  memoryPrefs.invalidate(guildId);
+  require("./ai/alias-extractor").clearGuildBuffer(guildId);
   const erased = {};
   for (const store of GUILD_STORES) erased[store.name] = Number(store.erase(guildId)) || 0;
   const removedSchedules = schedules.removeGuildSchedules(guildId);

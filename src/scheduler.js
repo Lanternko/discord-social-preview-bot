@@ -1,3 +1,4 @@
+const memoryPrefs = require("./memory-preferences");
 const cron = require("node-cron");
 const {
   BOT_OWNER_IDS,
@@ -73,6 +74,7 @@ const TASK_TYPES = {
       const { messages, channelStats } = await fetchGuildMessages(
         guild,
         BEDTIME_LOOKBACK_MS,
+        channel.id,
       );
       const selection = selectStoryIngredients(messages, channelStats);
       await describeStoryImages(selection.ingredients);
@@ -112,7 +114,7 @@ const TASK_TYPES = {
         console.warn("[daily-recap] no guild for channel, falling back");
         return "（系統提示：無法取得伺服器資訊。請用你的風格說今天的回顧出了點問題。）";
       }
-      const { messages, channelStats } = await fetchGuildMessages(guild);
+      const { messages, channelStats } = await fetchGuildMessages(guild, undefined, channel.id);
       const stats = buildRecapStats(messages);
       console.log(
         `[daily-recap] guild=${guild.name} stats: ${stats.totalMessages} msgs, ${stats.uniqueAuthors} authors, ${stats.topReacted.length} reacted, ${channelStats.length} active channels`,
@@ -143,6 +145,7 @@ function waitUntil(notBeforeMs, options = {}) {
 
 async function sendAtOrAfter(channel, payload, notBeforeMs, options = {}) {
   await waitUntil(notBeforeMs, options);
+  if (options.canPublish && !options.canPublish()) return null;
   return channel.send(payload);
 }
 
@@ -234,6 +237,7 @@ function recordPostProvenance({ guildId, channelId, taskLabel, sent, sources, st
 
 async function executeScheduledTask(schedule, client, options = {}) {
   const { channelId, guildId, taskType, customPrompt } = schedule;
+  const version = memoryPrefs.revision(guildId);
 
   const channel = client.channels.cache.get(channelId);
   if (!channel) {
@@ -315,6 +319,7 @@ async function executeScheduledTask(schedule, client, options = {}) {
 
   const failures = [];
   try {
+    if (version !== memoryPrefs.revision(guildId)) return;
     const result = await runProviderChain(
       providerChain,
       turns,
@@ -358,12 +363,14 @@ async function executeScheduledTask(schedule, client, options = {}) {
     // Generation starts one minute early, but publication must never happen
     // before the user-configured wall-clock time. Awaiting a timer is
     // non-blocking; if generation ran long, waitUntil resolves immediately.
+    if (version !== memoryPrefs.revision(guildId)) return;
     const sent = await sendAtOrAfter(
       channel,
       { content: text },
       options.notBeforeMs,
-      options,
+      { ...options, canPublish: () => version === memoryPrefs.revision(guildId) },
     );
+    if (!sent || version !== memoryPrefs.revision(guildId)) return;
     const quizText = quiz ? formatStoryQuiz(quiz) : null;
     let quizMsg = null;
     if (quizText) {
@@ -381,6 +388,7 @@ async function executeScheduledTask(schedule, client, options = {}) {
     }
 
     const taskLabel = (taskDef && taskDef.label) || "排程訊息";
+    if (version !== memoryPrefs.revision(guildId)) return;
     recordPostProvenance({
       guildId,
       channelId,
