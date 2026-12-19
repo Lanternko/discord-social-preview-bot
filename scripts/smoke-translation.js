@@ -208,6 +208,13 @@ async function main() {
   assert.equal(calls, 1); // Shared result cache.
   assert.equal(reservations, 1); // Cached clicks do not spend quota.
   assert.equal(JSON.stringify(payload), sourceBefore);
+  const hidden = interaction('spoiler-reader');
+  hidden.message.flags.has = flag => flag === MessageFlags.IsComponentsV2;
+  await handleTranslationInteraction(hidden, client, deps);
+  assert.deepEqual(hidden.events, [
+    ['deferReply', { flags: MessageFlags.Ephemeral }],
+    ['editReply', { content: '更新不會重置你的進度。', allowedMentions: { parse: [] } }],
+  ]);
   const translatedLink = { content: 'https://fxtwitter.com/i/status/123456789\n-# 繁體中文翻譯\n> 更新不會重置你的進度。', embeds: [] };
   const original = interaction('alice', 'original', { message: translatedLink });
   await handleTranslationInteraction(original, client, deps);
