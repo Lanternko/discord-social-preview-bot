@@ -2,6 +2,10 @@
 
 Top-level dispatcher: [src/preview.js](../src/preview.js). Per-platform builders under [src/platforms/](../src/platforms/).
 
+## 防雷與翻譯
+
+[extractPreviewLinks](../src/url-routing.js) 先正規化網址，同一則訊息的相同網址優先防雷。從 [preview.js](../src/preview.js) 追到 [buildSpoilerPreview](../src/spoiler-preview.js) 和 [sendPreviews](../src/discord-io.js)。整張卡都要遮住，無法建卡時只貼防雷連結。[翻譯](../src/translation-preview.js) 的防雷結果僅供點擊者查看，不得更新公開卡片。用 `npm run test:routing` 和 `npm run test:translation` 驗證混貼、降級和私密回覆。
+
 ## Threads
 
 Threads 的 `/share/<token>` 會先由 [src/threads-url.js](../src/threads-url.js) 展開成 `https://www.threads.com/@user/post/id`，之後 probe、viewer 與本機 fallback 全部只使用這個 canonical URL。Resolver 只允許精確的官方 HTTPS share URL，使用 `redirect: manual` 讀取單一 `Location`（不跟隨），並再次驗證官方 host 與 post path；timeout 2.5 秒、最多 4 個並行請求、同 URL inflight dedupe，以及最多 512 筆的正／負快取。解析失敗時保留原 share URL，不會請求轉址目的地。
@@ -160,3 +164,14 @@ Handler: [src/reaction-delete.js](../src/reaction-delete.js), wired as `messageR
 - **Gap (by design, no state kept)**: if the poster deletes their *original* message first, the preview orphans and `fetchReference()` can no longer prove authorship — then only a `ManageMessages` mod or a bot owner can 🗑️ it. React on the preview *before* deleting the original, or just let a mod clear it.
 - **Requires**: `GuildMessageReactions` intent + `Partials.Message/Channel/Reaction` (so a 🗑️ on a pre-restart, uncached message still fires the event). Both set in [src/index.js](../src/index.js).
 - Grep `[delete]`. Authorization matrix asserted by `scripts/routing-smoke.js`; `isTrashEmoji` by `scripts/smoke.js`.
+
+## 路由修改前檢查
+
+[threads-probe.cjs](../src/threads-probe.cjs) 保持 CommonJS 子程序，避免 Chromium 阻塞 Gateway。修改對應路徑時檢查下列限制。
+
+- **Threads metadata is GraphQL-first, chromium-second.** [src/threads-graphql.js](../src/threads-graphql.js) decodes the shortcode to a numeric post id and POSTs `threads.com/api/graphql` — media counts and the direct mp4 URL come back as *fields*, so the DOM race that used to turn video posts into still covers can't happen, and it's ~4x faster (1.2s vs 5s). It returns null on any miss and probe.js falls back to the Playwright probe; the probe stays the safety net for walled posts. **`THREADS_GRAPHQL_DOC_ID` rots** — Meta rotates it, and when it does everything silently degrades to the slow path. Grep `[threads-gql] api error`.
+- **Threads routing order in `buildPreviewPayloads` is load-bearing.** The `if` ladder order determines which branch a mixed (image + video) post falls into — multi-image is checked before video, so a MIXED post stays a carousel gallery and carries a `videoAttachment` (discord-io downloads the mp4 and uploads it as a playable video below the gallery), rather than dropping to a bare video fixer. Hard-asserted by `scripts/routing-smoke.js` (MIXED case). Run `npm run test:routing` before merging any reorder.
+- **Video attachment is the only way to show a playable video the bot controls.** Bot-built embeds can't hold a video, so [src/video.js](../src/video.js) downloads the mp4 and re-uploads it. It's the last thing `sendPreviews` resolves (`resolveOutgoing`); on ANY miss (disabled / guild not allow-listed / over the guild upload cap / at the concurrency cap / fetch fail) it returns null and the payload keeps its existing behaviour (carousel for MIXED, fixer chain for video-only). Discord still 413s some uploads under our per-tier cap (tier 0/1 really cut at 20 MiB, so we cap at 19.9) — `sendPreviews` catches 40005/413 and resends the payload as a miss, so the post never vanishes. Grep `upload rejected 413`. Guards: HEAD size pre-check, `VIDEO_ATTACHMENT_MAX_CONCURRENT`, per-fetch timeout — so a flood of video links can't overwhelm the host. Grep `[video]`.
+- **`normalizeUrl` tracking-param lists are NOT interchangeable.** `t` is a tracking param on X/Twitter but a timestamp on YouTube — that's why there's a `HOST_GATED_TRACKING_PARAMS` list. When adding a param, decide if it's meaningful on any supported host and gate accordingly.
+- **偵測失敗比多一層 fallback 更重要。** 壞掉的 viewer 不會回空卡，而是回一張漂亮的錯誤卡（"Temporarily unavailable / Couldn't load this post right now"），舊的片語清單認不得就當成功放過，整條鏈一層都沒跑（IG，2026-09 一週三次）。錯誤詞彙統一在 [src/viewer-cards.js](../src/viewer-cards.js)：HARD 一律否決、SOFT 只在沒媒體時否決；IG 另外強制要有封面，viewer 自家 logo（`/rsrc.php/`）不算。被拒時 log 會印實際卡片文字，新詞彙補進同一份清單。詳見 [routing.md](routing.md)。
+- **Suppress original embed is deferred for URL-only previews.** When the bot's preview is URL-only, `suppressOriginalEmbeds` runs only AFTER `checkAndHandleEmptyEmbeds` confirms success. Why: if every layer above fails and we delete our preview, the user's native Discord embed must still be visible — otherwise they lose all preview. Pre-rendered embed payloads (Threads probe success, Bilibili API success, Bahamut/PTT) suppress immediately.

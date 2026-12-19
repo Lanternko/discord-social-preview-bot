@@ -37,13 +37,7 @@
 
 > 「西寶」只是預設名稱與人格：改 Discord 上的 bot 名稱即可改名，`.env` 設 `AI_PERSONA="你是..."` 即可換掉整個人格。
 
-**最近更新**（完整列表見 [help-changelog.md](src/ai/skills/help-changelog.md)）
-
-- 10.04：X 外文貼文加上「翻譯成繁體中文」按鈕
-- 09.29：`/ai-chat` 可關掉「回覆／@everyone 就叫出西寶」，只留直接 @
-- 09.27：`/language` 切換回覆語言（繁中 / 简中 / 日本語 / English）；X 原生預覽正常時不再重複貼卡
-- 09.26：支援 Pinterest；長圖自動拼接
-- 09.10：@西寶 附圖看得懂；Threads 預覽變快
+[查看西寶最近的更新](src/ai/skills/help-changelog.md)
 
 ---
 
@@ -89,9 +83,9 @@
 
 ## 開發
 
-- 入口 [src/index.js](src/index.js) 只負責啟動與派發；模組分工與完整樹狀圖見 [docs/architecture.md](docs/architecture.md)
-- `npm test` 跑全部 smoke（純函式 / 路由 payload / AI 鏈熔斷），說明見 [docs/scripts.md](docs/scripts.md)
-- 部署與重啟見 [docs/deploy.md](docs/deploy.md)；貢獻流程與注意事項見 [CLAUDE.md](CLAUDE.md)
+- 入口 [src/index.js](src/index.js) 只負責啟動與派發；任務入口與模組分工見 [docs/architecture.md](docs/architecture.md)
+- `npm test` 跑全部 smoke，說明見 [docs/scripts.md](docs/scripts.md)
+- 部署與重啟見 [docs/deploy.md](docs/deploy.md)；貢獻流程與注意事項見 [AGENTS.md](AGENTS.md)
 
 ## License
 
