@@ -1,3 +1,4 @@
+const memoryPrefs = require("./memory-preferences");
 const fs = require("node:fs");
 const path = require("node:path");
 const {
@@ -124,6 +125,7 @@ function appendPendingContext(guildId, guildName, contextRows) {
   const lines = [];
   let chars = 0;
   for (const row of normalizeContextRows(contextRows)) {
+    if (!memoryPrefs.allowed(guildId, row.speakerId, row.at)) continue;
     if (row.messageId && seen.has(row.messageId)) continue;
     if (chars + row.text.length > CONTEXT_SNAPSHOT_MAX_LEN) break;
     chars += row.text.length + 1;

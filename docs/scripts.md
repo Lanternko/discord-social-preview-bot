@@ -1,23 +1,28 @@
 # Smoke tests
 
-Five self-contained Node scripts under [scripts/](../scripts/). No Jest, no Mocha — each script is `node scripts/<name>.js`, exits non-zero on any failure. They share one stub: `process.env.DISCORD_TOKEN = "smoke-dummy"` so `src/config.js` doesn't crash on import.
+在獨立工作樹使用 Node 24+ 和 `npm ci`，測試清單以 [package.json](../package.json) 為準。測試可能寫入相對工作目錄的 `data/`，不可連結正式資料、使用正式金鑰或將測試資料帶入部署。
 
-Why separate layers and not one: pure-function tests can't reach payload-builder branch order, and payload-builder tests can't reach AI chain behaviour. Each layer plugs a different blind spot.
+`node scripts/check-docs.js` 獨立檢查文件連結與架構索引，CI 也會執行。
+
+## 記憶功能
+
+`npm run test:memory` 在臨時目錄用合成訊息測試刪除、停用、重啟、事件、撤權與語意門檻。要測試真實本機模型，在 `npm ci` 後執行 `npm run memory:setup`，再執行 `TEST_MEMORY_MODEL=true npm run test:memory`。模型存放在 node_modules 的快取中，每次重裝相依套件後需重跑設定。校驗值與固定版本見 [setup-memory-model.js](../scripts/setup-memory-model.js)。
 
 ## `npm test` runs all of them
 
 ```bash
 npm test            # all layers, sequentially, fail-fast
 npm run test:pure   # scripts/smoke.js
-npm run test:routing # scripts/routing-smoke.js
+npm run test:routing # scripts/routing-smoke.js + scripts/smoke-spoiler.js
 npm run test:circuit # scripts/smoke-ai-circuit.js
 npm run test:voice   # scripts/smoke-voice.js
 npm run test:skills  # scripts/smoke-skills.js
+npm run test:translation # scripts/smoke-translation.js
 ```
 
 ## scripts/smoke.js — pure functions
 
-Fastest layer (no I/O, no mocks). Covers everything that takes plain values in and returns plain values out.
+包含純函式與資料儲存測試。按表情的去重及數量限制查 `extractReactions`。
 
 | What it covers | Module |
 |---|---|
@@ -68,7 +73,7 @@ Covered:
 
 - `parseRetryAfterMs` — integer seconds, fractional seconds (floor), HTTP-date, missing header, garbage value.
 - `ok(text)` / `fail(kind, extra)` result helpers.
-- `getCooldownMs` per `kind` (auth 10 min, rate_limit honours retryAfterMs, timeout/network/server 60 s, queue_exceeded 30 s, **empty 0 ms**, unknown 30 s).
+- `getCooldownMs` per `kind` (auth 10 min, rate_limit honours retryAfterMs, timeout/network/server 60 s, queue_exceeded 30 s, empty/bad_request 0 ms, unknown 30 s). 實際是否套用冷卻另見 [連續逾時規則](ai-providers.md#circuit-breaker)。
 - `isProviderAvailable` / `recordProviderSuccess` / `recordProviderFailure` state transitions, `failCount` increments, `cooldownRemainingMs`.
 - `runProviderChain` — first ok wins; cooling-down provider is skipped; failure cascades to next provider; chain-all-fail returns `null`; chain-all-cooling returns `null` *and calls nothing*; `empty` failure does NOT cool the provider (still callable next call).
 

@@ -1,3 +1,4 @@
+const memoryPrefs = require("./memory-preferences");
 // Per-guild message-count tally for each user. Surfaces "who's who in this
 // server" to 西寶 so she can be more familiar with frequent talkers and
 // generic-shy with strangers — without us hand-curating any list.
@@ -66,7 +67,7 @@ function stopFlushTimer() {
 }
 
 function recordMessage(guildId, userId, displayName) {
-  if (!guildId || !userId) return;
+  if (!guildId || !userId || !memoryPrefs.allowed(guildId, userId)) return;
   const data = load();
   if (!data[guildId]) data[guildId] = {};
   const entry = data[guildId][userId] || { name: displayName || "未知", count: 0 };
@@ -118,7 +119,7 @@ function getFamiliarityRoster(guildId) {
   const data = load();
   const entries = data[guildId] || {};
   return Object.entries(entries)
-    .filter(([, e]) => e.count > 0)
+    .filter(([id, e]) => e.count > 0 && memoryPrefs.allowed(guildId, id))
     .sort(([, a], [, b]) => b.count - a.count)
     .slice(0, ROSTER_LIMIT)
     .map(([userId, e]) => ({ userId, name: e.name, count: e.count, tier: tierLabel(e.count) }));

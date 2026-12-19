@@ -1,3 +1,4 @@
+const memoryPrefs = require("../memory-preferences");
 // Learns what group members call each other (綽號) from group chat, so 西寶
 // knows 「峰哥」 is 峰【…】 without anyone telling her. Display names are a
 // poor proxy — they carry jokes and decorations, and the name friends actually
@@ -148,6 +149,7 @@ function recordAliasContext(guildId, entries, channelId = null) {
   for (const e of entries) {
     const content = typeof e?.content === "string" ? e.content.trim() : "";
     if (!e?.userId || !e.messageId || e.isLinkPreview || !content) continue;
+    if (!memoryPrefs.allowed(guildId, e.userId, e.at) || !memoryPrefs.allowed(guildId, e.replyToUserId)) continue;
     if (buf.lines.has(e.messageId)) continue;
     buf.lines.set(e.messageId, {
       messageId: e.messageId,
@@ -174,7 +176,7 @@ function recordAliasContext(guildId, entries, channelId = null) {
 // and it would create a profile for a person who never met her.
 function recordPassiveMessage(message) {
   if (!message?.guildId || message.author?.bot || message.system) return 0;
-  if (!hasGuildProfiles(message.guildId)) return 0;
+  if (!memoryPrefs.canUseMessage(message) || !hasGuildProfiles(message.guildId)) return 0;
   return recordAliasContext(message.guildId, [{
     userId: message.author?.id,
     displayName: message.member?.displayName || message.author?.globalName || message.author?.username || null,
@@ -281,6 +283,7 @@ async function maybeExtractAliases(guildId, channelId, runChain, now = Date.now(
     // A gate skip costs ~nothing, so it neither spends the daily caps nor
     // grows the empty-streak backoff — those budget the LLM calls.
     const gate = await runGate("alias", ALIAS_GATE_QUESTION, ctx.turns[0].content, deps?.gate);
+    if (buffers.get(bufferKey(guildId, channelId)) !== buf) return;
     if (gateSkips(gate)) {
       console.log(`[alias] guild=${guildId} channel=${channelId} lines=${rows.length} llm=skipped${formatGate(gate)}`);
       return;
@@ -292,6 +295,7 @@ async function maybeExtractAliases(guildId, channelId, runChain, now = Date.now(
       console.log(`[alias] guild=${guildId} channel=${channelId} lines=${rows.length} llm=failed${formatGate(gate)}`);
       return;
     }
+    if (buffers.get(bufferKey(guildId, channelId)) !== buf) return;
     const proposals = parseAliasResult(result.text);
     const accepted = resolveAliasCandidates(proposals, ctx);
     for (const a of accepted) {
@@ -322,7 +326,12 @@ function resetAliasBuffersForTests() {
   daily.count = 0;
 }
 
+function clearGuildBuffer(guildId) {
+  for (const key of buffers.keys()) if (key.startsWith(guildId + ":")) buffers.delete(key);
+}
+
 module.exports = {
+  clearGuildBuffer,
   ALIAS_BUFFER_MAX,
   ALIAS_EXTRACT_MIN_NEW,
   ALIAS_PERSONA,

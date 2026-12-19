@@ -8,6 +8,7 @@
 git clone https://github.com/Lanternko/discord-social-preview-bot.git
 cd discord-social-preview-bot
 npm install
+npm run memory:setup  # 本機語意搜尋模型，約 130 MiB，略過則使用關鍵字與錯字搜尋
 npx playwright install chromium
 ```
 

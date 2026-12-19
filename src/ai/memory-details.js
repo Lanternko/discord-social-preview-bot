@@ -3,11 +3,12 @@
 // system prompt; details are the long tail, so they only come in when
 //   - the message touches them (token overlap with the person's own pool), or
 //   - someone asks what 西寶 remembers about a person (recall intent) — then
-//     the whole pool, newest first.
+//     prefer topic matches, otherwise take the newest RECALL_MAX.
 // Pure string work, no API call. Injected as a user-role turn (not the system
 // prompt): it changes per message, and detail text derives from chat text.
 
 const { detailsOf, textTokens } = require("../user-profile-store");
+const { normalizeSearch, searchTerms, matchText } = require("./memory-search");
 const { sanitizeName } = require("../utils");
 
 const RELEVANT_MAX = 3;
@@ -30,7 +31,7 @@ const STOP_TOKENS = new Set([
 
 function detectMemoryRecallIntent(text) {
   if (!text || typeof text !== "string") return false;
-  const t = text.normalize("NFC");
+  const t = normalizeSearch(text);
   // 「你記得我嗎」「你還認識他嗎」
   if (/你(還)?(記得|記住|認識|了解|瞭解)(我|他|她)/.test(t)) return true;
   // 「你記得 XX 哪些事」— 知道 is left out: 「你知道明天要幹嘛」 is not recall.
@@ -57,13 +58,15 @@ function poolCommonTokens(tokenSets) {
 // stoplists keep function words out, and a false hit only costs a line the
 // model is told to use only if natural. ascii words weigh double.
 function selectRelevantDetails(details, query, max = RELEVANT_MAX) {
-  const q = [...textTokens(query)].filter((t) => !STOP_TOKENS.has(t));
+  const terms = searchTerms(query);
+  const q = [...textTokens(normalizeSearch(query))].filter((t) => !STOP_TOKENS.has(t));
   if (q.length === 0 || !details?.length) return [];
-  const sets = details.map((d) => textTokens(d.text));
+  const normalized = details.map((d) => normalizeSearch(d.text));
+  const sets = normalized.map(textTokens);
   const common = poolCommonTokens(sets);
   const scored = [];
   details.forEach((d, i) => {
-    let score = 0;
+    let score = matchText(terms, normalized[i]).score;
     for (const t of q) {
       if (common.has(t) || !sets[i].has(t)) continue;
       score += /^[a-z0-9]/.test(t) ? 2 : 1;
@@ -84,12 +87,18 @@ function notInOutline(details, outlineText) {
   return details.filter((d) => !outline.includes(d.text));
 }
 
-// One person's slice of the detail tier for this message: everything on a
-// recall question, otherwise only what the message touches.
+// One person's slice of the detail tier for this message: prefer topic matches over a general recap.
 function pickDetails(entry, query, { recall = false, outlineText = "", now = Date.now() } = {}) {
   const pool = notInOutline(detailsOf(entry, now), outlineText);
   if (pool.length === 0) return [];
-  return recall ? newestDetails(pool) : selectRelevantDetails(pool, query);
+  const terms = searchTerms(query);
+  if (!recall) return selectRelevantDetails(pool, query);
+  if (terms.length) {
+    const hits = selectRelevantDetails(pool, terms.join(" "));
+    if (hits.length) return hits;
+    if (/上次|說過|聊過|提到|那家|之前/.test(normalizeSearch(query))) return [];
+  }
+  return newestDetails(pool);
 }
 
 // people: [{ name, details, recall, self }]

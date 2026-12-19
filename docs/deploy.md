@@ -2,58 +2,52 @@
 
 ## Running locally
 
+僅在隔離的開發目錄使用測試 Bot 和獨立資料。
+
 ```bash
-npm install
+npm ci
+npm run memory:setup
 npx playwright install chromium
 npx playwright install-deps chromium
 cp .env.example .env   # fill in DISCORD_TOKEN
 npm start
 ```
 
-macOS convenience scripts: `start-bot.command` / `stop-bot.command`.
+每次安裝依賴後，需在實際執行目錄跑 `npm run memory:setup` 安裝約 130 MiB 的本機語意模型。模型缺失時只有文字及錯字搜尋。測試機可用 `TEST_MEMORY_MODEL=true npm run test:memory` 驗證。新增的 /memory 子指令在 Bot 重啟後由既有註冊流程更新。
 
 ## Production deployment
 
-Bot runs 24/7 on **this machine** (the same host Claude Code runs on) via `nohup`. No SSH needed — just run commands directly. Path: `~/side_projects/apps/discord-social-preview-bot/`.
+GitHub main 是發布來源。正式機的 [watchdog](../scripts/bot-watchdog.sh) 從腳本中的 REPO 工作目錄啟動 Node，重啟會讀到當時的檔案，包括未提交變更。push 不會自行更新該目錄，磁碟上的 HEAD 也不能證明已執行中的程序載入哪一版。
 
-**Production is the main checkout's working tree, whatever branch it is on** — `scripts/bot-watchdog.sh` hardcodes `REPO=~/side_projects/apps/discord-social-preview-bot` and relaunches `node src/index.js` from there. Two consequences:
+### 先唯讀核對
 
-- **There is no separate deploy branch.** Whatever `git branch --show-current` prints in that folder is what's live (2026-09-27: `fix/recap-deepseek-empty`, kept as a fast-forward mirror of `main` — see below). Check it before assuming.
-- **Uncommitted edits in that working tree go live on the next restart.** Run `git status` before restarting; another session's half-finished work is not your deploy.
-
-A cron watchdog runs every minute and restarts the bot if the process is gone, so `kill <pid>` alone is a valid restart — or run `scripts/bot-watchdog.sh` by hand to skip the wait.
-
-Find the bot with `pgrep -f '^(/[^ ]*/)?node src/index.js$'`. The watchdog launches node by its full nvm path (`/home/kojiek/.nvm/versions/node/<ver>/bin/node src/index.js`), so `pgrep -xf 'node src/index.js'` matches nothing and the restart silently doesn't happen (2026-11-04). An unanchored `pgrep`/`pkill -f 'src/index.js'` is worse: it also matches Claude Code's own tool shells whose command line mentions it, and `pkill` would kill them. The anchored pattern matches only a command line that *starts* with node and ends at `src/index.js`.
-
-### Daily ops
+在正式主機上執行。若沒有主機權限，將執行狀態標為待驗。
 
 ```bash
-# See recent log
-tail -50 ~/side_projects/apps/discord-social-preview-bot/bot.log
-
-# Health check
-pgrep -af '^(/[^ ]*/)?node src/index.js$'
+cd ~/side_projects/apps/discord-social-preview-bot || exit 1
+git status -sb
+git rev-parse HEAD
+git worktree list
+crontab -l | grep -E '^[[:space:]]*[^#[:space:]].*bot-watchdog[.]sh'
+for pid in $(pgrep -f '^(/[^ ]*/)?node src/index.js$'); do
+  printf '%s ' "$pid"
+  readlink "/proc/$pid/cwd"
+  readlink "/proc/$pid/exe"
+done
 ```
+
+核對 cron 指向此目錄的腳本、排程服務狀態、執行檔、完整參數和工作目錄。排程存在不保證服務正常。舊筆記所稱「watchdog 停用」已過時，維護前重新查證。腳本會重啟或終止重複程序，不能用來檢查狀態。只有經授權要停機維護時才暫停相應排程，記下原狀並於結束後恢復及驗證。
 
 ### Redeploy after merging
 
-**PRs merge into `main`** (since 2026-09-27; before that they went into the prod branch directly). The prod checkout stays on its branch and fast-forwards to `origin/main`, so the deploy never needs a `git checkout` in that shared folder. Never commit directly on the prod branch — the `--ff-only` step fails loudly if someone did.
-
-```bash
-cd ~/side_projects/apps/discord-social-preview-bot
-git branch --show-current          # prod branch (fix/recap-deepseek-empty)
-git status --short                 # anything uncommitted goes live too — check whose it is
-git fetch origin
-git merge --ff-only origin/main
-npm test
-kill $(pgrep -f '^(/[^ ]*/)?node src/index.js$')   # watchdog relaunches within 60s
-./scripts/bot-watchdog.sh                 # or restart immediately
-tail -20 bot.log
-```
+1. 確認已授權正式發布、指定版本與回退範圍。在獨立工作樹用該版本執行 `npm ci`、`npm test`。測試會寫入相對於工作目錄的資料，禁止在正式目錄測試。預演使用隔離資料與測試 Bot，禁止在共用目錄切換分支。
+2. 確認正式工作樹乾淨且分支符合預期（既有部署使用 `fix/recap-deepseek-empty`）。記錄舊 SHA。執行 `git fetch origin main`，核對 `git rev-parse origin/main` 和核准的 SHA。若有差異、依賴尚未備妥、程序歸屬不明或無法快轉，停止。
+3. 保留正式分支，以 `git merge --ff-only "$APPROVED_SHA"`（先將 APPROVED_SHA 設為核准的完整 SHA） 更新，核對 HEAD。重啟前再次核對唯一目標 PID、cwd、exe 與 argv。僅終止該 PID，讓已確認運作的 watchdog 重啟。禁止以全機程序名稱批次終止。
+4. 確認新 PID、目錄和本次啟動日誌。若驗證失敗，停止後續發布，依核准範圍從 main 開修復分支還原該次變更、測試、經 PR 合併後再快轉。不要在正式目錄切回本機 main 或強制重設。
 
 ### Verify restart success
 
-After `nohup ... &`, check `bot.log` for these lines (in this order):
+After restart, check `bot.log` for these lines (in this order):
 
 ```
 Logged in as 西寶#<discriminator>
@@ -77,41 +71,9 @@ grep -i 'error\|unhandled\|ECONN\|ENOTFOUND' bot.log
 grep 'chain exhausted' bot.log   # AI chain drained for every mention
 ```
 
-### Shadow-deploy a branch (test before merge)
-
-```bash
-cd ~/side_projects/apps/discord-social-preview-bot
-git fetch origin
-git checkout <branch-name>
-pkill -f '^(/[^ ]*/)?node src/index.js$' && sleep 1
-nohup node src/index.js > bot.log 2>&1 &
-sleep 3 && tail -20 bot.log
-```
-
-To roll back:
-
-```bash
-git checkout main
-pkill -f '^(/[^ ]*/)?node src/index.js$' && sleep 1
-nohup node src/index.js > bot.log 2>&1 &
-```
-
 ## Secrets
 
 `.env` lives on this machine, not in git. To rotate keys: edit with `nano` directly, or scp from a trusted machine.
-
-## Auto-restart watchdog
-
-A cron watchdog restarts the bot within ~1 min if its process dies (crash, ENOSPC, reboot). Script: [scripts/bot-watchdog.sh](../scripts/bot-watchdog.sh), installed as `* * * * *` in the user crontab. Restart events log to `/tmp/bot_watchdog.log`; bot stdout still appends to `bot.log`.
-
-**Current status (2026-06): the watchdog cron line is commented out — no auto-restart is active.** If the bot dies it will NOT relaunch on its own; restart it manually via the redeploy steps above. The commented crontab line also still points at the old pre-`apps/` flat path, so it would fail even if uncommented as-is. It's left disabled pending a decision on whether the watchdog should run — **do not re-enable it without confirming that's intended.** If you do re-enable it, first correct the path to the new `apps/` location:
-
-```cron
-* * * * * /home/kojiek/side_projects/apps/discord-social-preview-bot/scripts/bot-watchdog.sh
-```
-
-- The watchdog counts a process as the bot only if its cwd is the repo, its exe is node, and argv is exactly `node src/index.js` — so a shell whose command merely *mentions* that string is not a live bot (a substring match once hid a dead bot for minutes and could kill such shells as "duplicates"). Launch the bot with exactly that argv or the watchdog won't see it. A `flock` on `/tmp/bot_watchdog.lock` stops a manual run and the cron tick from double-launching.
-- **To stop the bot for maintenance, comment out the cron line first** — otherwise the watchdog relaunches it within a minute.
 
 ## Data retention (privacy)
 

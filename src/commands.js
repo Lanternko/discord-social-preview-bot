@@ -1,3 +1,4 @@
+const memoryPrefs = require("./memory-preferences");
 const { MessageFlags, PermissionsBitField, ChannelType } = require("discord.js");
 const { isAuthorizedToDelete } = require("./reaction-delete");
 const { getGuildTier, setGuildTier, isValidTier } = require("./tier-store");
@@ -183,10 +184,12 @@ const SCHEDULE_COMMAND = {
   ],
 };
 
+const { controls, handleControl } = require("./memory-commands");
 const MEMORY_COMMAND = {
   name: "memory",
-  description: "查看或刪除西寶對你的長期記憶",
+  description: "管理西寶的記憶、搜尋問答與記錄共同事件",
   options: [
+    ...controls,
     {
       name: "show",
       description: "查看西寶對你的記憶",
@@ -274,11 +277,14 @@ const VOICE_COMMAND = {
 };
 
 // Returns true when the registered command matches the expected spec on the
-// fields we care about. Currently checks description + defaultMemberPermissions
-// — extend here if we ever start diffing options.
+// fields we care about. Memory controls must also reach existing installations.
 function commandSpecMatches(existing, expected) {
   if (existing.description !== expected.description) return false;
 
+  if (expected.name === MEMORY_COMMAND.name) {
+    const shape = options => (options || []).map(o => [o.name, o.type, !!o.required, shape(o.options)]);
+    if (JSON.stringify(shape(existing.options)) !== JSON.stringify(shape(expected.options))) return false;
+  }
   const expectedDmpRaw = expected.defaultMemberPermissions;
   const hasExpectedDmp =
     expectedDmpRaw !== undefined && expectedDmpRaw !== null;
@@ -353,6 +359,7 @@ function buildHelpMessage() {
     "- `/help`：顯示這份說明",
     "- `/voice`：讓西寶用語音回答",
     "- `/memory show`、`guild`、`forget-me`：查看我記得你／這個群什麼，或叫我忘掉你",
+    "- `/memory off` 清除並停用、`on` 啟用、`status` 查設定、`search` 私下搜尋、`event` 記下頻道共用事件",
     "- `/servers`：查看西寶加入的伺服器數量",
     "",
     "**伺服器設定**（任何人都能查看，更改需「管理伺服器」權限）",
@@ -842,6 +849,12 @@ async function handleMemoryCommand(interaction) {
   const sub = interaction.options.getSubcommand();
   const guildId = interaction.guildId;
 
+  if (controls.some(c => c.name === sub)) {
+    return handleControl(interaction, sub, namesOf(interaction.user, interaction.member));
+  }
+  if (sub === "show" && !memoryPrefs.allowed(guildId, interaction.user.id)) {
+    return interaction.reply({ content: "個人記憶已停用。", flags: MessageFlags.Ephemeral });
+  }
   if (sub === "show") {
     const profile = getUserProfile(guildId, interaction.user.id);
     if (!profile) {

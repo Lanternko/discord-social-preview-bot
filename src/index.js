@@ -1,3 +1,4 @@
+const memoryPrefs = require("./memory-preferences");
 require("dotenv").config();
 
 const { Client, GatewayIntentBits, MessageFlags, Partials } = require("discord.js");
@@ -218,7 +219,7 @@ async function onMessageCreate(message) {
   // Tally per-guild speaking count for any human message, regardless of
   // ignore markers — nopreview/fxignore suppress the preview feature, not
   // the user's existence in the channel.
-  if (!message.author?.bot && message.guildId) {
+  if (!message.author?.bot && message.guildId && memoryPrefs.canUseMessage(message)) {
     const displayName =
       message.member?.displayName ||
       message.author?.globalName ||

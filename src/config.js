@@ -612,6 +612,8 @@ module.exports = {
     45000,
   ),
   AI_MEMORY_TTL_MS: parsePositiveIntEnv("AI_MEMORY_TTL_MS", 30 * 60 * 1000),
+  AI_MEMORY_CONTEXT_CHARS: parsePositiveIntEnv("AI_MEMORY_CONTEXT_CHARS", 6000),
+  AI_MEMORY_RECALL_LIMIT: parsePositiveIntEnv("AI_MEMORY_RECALL_LIMIT", 3),
   // Privacy retention (docs/privacy-policy.md states these numbers — change
   // the policy text with them).
   AI_TURN_LOG_RETENTION_DAYS: parsePositiveIntEnv("AI_TURN_LOG_RETENTION_DAYS", 90),

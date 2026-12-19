@@ -1,6 +1,6 @@
 # Privacy Policy / 隱私權政策
 
-**Last updated / 最後更新：2026-10-11**
+**Last updated / 最後更新：2026-12-20**
 
 This policy covers the Discord application **西寶** (application ID `1491051091524059316`, "the bot"), operated by an individual developer (GitHub: [Lanternko](https://github.com/Lanternko)). The bot is open source: <https://github.com/Lanternko/discord-social-preview-bot>.
 
@@ -35,10 +35,13 @@ The bot does not read direct messages for these features, does not read voice ch
 
 All stored data lives on a single server operated by the developer.
 
+When asked to remember, the bot may send relevant excerpts from retained exchanges to its language providers. Automatic recall of personal exchanges is limited to the original speaker in the same channel. Private slash search can target another readable channel in the same server. Group exchanges require the same participants (speaker plus explicitly mentioned members). Channel-scoped exchanges can be recalled by others in that channel. Server-wide recall uses summaries. Replies are visible in the channel. Deleting your history also removes shared exchanges that list you as a participant.
+
 | Data | Contents | Retention |
 |---|---|---|
 | Short-term conversation memory | Recent turns between members and the bot in a channel | In memory only; cleared after 30 minutes of inactivity or on restart. |
-| Conversation log | Messages sent to the bot and its replies, with user ID, display name and time | 90 days, and never more than the most recent 500 turns per channel. Your own entries are deleted earlier on request (section 6). |
+| Memory choice | Server and user IDs with a disabled marker or the time memory resumed | Until changed or the server data is erased |
+| Conversation log | Explicit shared events with author ID and time, messages sent to the bot and its replies, with user ID, display name, time, scope and explicitly mentioned group members’ IDs | 90 days, at most 500 messages per channel including replies. Your own entries are deleted earlier on request (section 6). |
 | Member memory | Per server and per member: display name, short notes about speaking style, frequent topics and interaction preferences, nicknames, and the IDs and times of the messages that support each note | Notes that are not re-confirmed are dropped after roughly 120 to 180 days. Deleted on request (section 6). |
 | Server memory | Per server: frequent topics, interaction style, running jokes, plus short excerpts of recent chat waiting to be summarised | Notes not re-confirmed are dropped after about 60 days. Excerpts are removed once summarised; a member's lines are removed earlier on request (section 6). |
 | Activity count | Per server and per member: display name and number of messages | Until the member deletes it (section 6) or the bot is removed from the server. |
@@ -78,8 +81,10 @@ Speech for `/voice` is generated on the developer's own server and is not sent t
 
 ### 6. Your choices
 
+- **Stop remembering:** `/memory off` deletes your stored personal memory, your shared events and history as below and stops new collection for memory in this server. `/memory on` resumes from now. `/memory status` shows the setting. Immediate responses still process the current request. This does not remove Discord messages, other people's accounts of events or previously shared server summaries.
+- **Shared events and private search:** `/memory event` saves a note that other readers of this channel or thread can recall. `/memory search` returns your own personal exchanges or shared events only to you. Both you and the bot must be able to read the source and its history. Semantic matching runs locally without training or storing vectors.
 - **See what is stored about you:** `/memory show`. For the server: `/memory guild`.
-- **Delete what is stored about you:** `/memory forget-me`. For the server you run it in, this immediately removes your member memory (notes and nicknames), your conversation log entries together with the bot's replies to them, your activity count, your lines in excerpts waiting to be summarised, and your user ID where it was recorded as evidence for another member's nickname. It does not delete messages in Discord itself, and it is not an opt-out: if you keep talking in the server, the bot starts counting and remembering again.
+- **Delete what is stored about you:** `/memory forget-me`. For the server you run it in, this immediately removes your member memory (notes and nicknames), your conversation log entries together with the bot's replies to them, your activity count, your lines in excerpts waiting to be summarised, and your user ID where it was recorded as evidence for another member's nickname. It does not delete messages in Discord itself, and it is not an opt-out: if memory is enabled, the bot starts counting and remembering again when you talk.
 - **Server administrators** can do the same for another member with `/memory forget-user`.
 - **Skip a preview:** include `nopreview`, `previewignore` or `fxignore` in the message.
 - **Delete a bot message:** react with 🗑️ on it, or use the "刪除西寶訊息" context menu command.
@@ -131,10 +136,13 @@ This policy may be updated when the bot's features change. The date at the top s
 
 所有資料都存在開發者自行管理的單一伺服器上。
 
+詢問過去的對話時，西寶可能將相關問答片段提供給語言模型。聊天中自動回想個人問答限原發言者在原頻道使用，私密搜尋可指定同伺服器有權讀取的其他頻道，小組問答限相同成員（發言者與明確標註的成員）在原頻道查找。明確指定頻道的問答可由該頻道其他成員回想。整群回想使用摘要。回覆在頻道內可見。刪除個人紀錄時，也會移除將你列為參與者的小組問答。
+
 | 資料 | 內容 | 保存期限 |
 |---|---|---|
 | 短期對話記憶 | 頻道中成員與西寶最近的對話 | 只在記憶體；閒置 30 分鐘或重啟後清除。 |
-| 對話紀錄 | 傳給西寶的訊息與她的回覆，含使用者 ID、顯示名稱、時間 | 90 天，且每頻道最多保留最近 500 輪；你自己的紀錄可依請求提前刪除（第 6 節）。 |
+| 記憶偏好 | 伺服器與使用者 ID、停用標記或重新開啟時間 | 直到設定變更或清除伺服器資料 |
+| 對話紀錄 | 手動建立的共同事件、作者 ID 與時間，傳給西寶的訊息與她的回覆，含使用者 ID、顯示名稱、時間、範圍與明確標註的小組成員 ID | 90 天，每頻道最多 500 筆發言（含回覆）；你自己的紀錄可依請求提前刪除（第 6 節）。 |
 | 成員記憶 | 每個伺服器、每位成員：顯示名稱、說話風格／常聊話題／互動偏好的簡短紀錄、暱稱，以及佐證訊息的 ID 與時間 | 沒有再被印證的紀錄約 120 至 180 天後移除；可依請求刪除（第 6 節）。 |
 | 伺服器記憶 | 每個伺服器：常聊話題、互動風格、群內梗，以及等待整理的近期對話短片段 | 沒有再被印證的紀錄約 60 天後移除；片段整理後即刪除，成員的片段可依請求提前刪除（第 6 節）。 |
 | 活躍度統計 | 每個伺服器、每位成員：顯示名稱與訊息數 | 直到成員自行刪除（第 6 節），或西寶被移出該伺服器。 |
@@ -174,8 +182,10 @@ This policy may be updated when the bot's features change. The date at the top s
 
 ### 6. 你的選擇
 
+- **持續停用**：`/memory off` 執行下方個人刪除流程，也刪除你建立的事件，停止在此伺服器為記憶功能收集你的資料。`/memory on` 從現在重新開始，`/memory status` 查看設定。即時回覆仍需處理當次請求。已發布的 Discord 訊息、其他人的敘述和既有群組摘要不會因此消失。
+- **共同事件與私密搜尋**：`/memory event` 留下本頻道或討論串讀者可回想的共用紀錄。`/memory search` 只向本人顯示個人問答或共同事件，你與西寶都要能查看來源並讀取歷史。語意比對在本機執行，不訓練模型，不保存向量。
 - **查看西寶記得你什麼**：`/memory show`；查看對這個群的記憶：`/memory guild`。
-- **刪除西寶存的關於你的資料**：`/memory forget-me`。在你執行指令的那個伺服器，會立即移除你的成員記憶（紀錄與暱稱）、你的對話紀錄與西寶對那些訊息的回覆、你的活躍度統計、等待整理的片段中你說的話，以及你被記為其他成員暱稱佐證的使用者 ID。這不會刪除 Discord 上的訊息，也不是「退出」：之後你繼續在伺服器發言，西寶會重新開始統計與記憶。
+- **刪除西寶存的關於你的資料**：`/memory forget-me`。在你執行指令的那個伺服器，會立即移除你的成員記憶（紀錄與暱稱）、你的對話紀錄與西寶對那些訊息的回覆、你的活躍度統計、等待整理的片段中你說的話，以及你被記為其他成員暱稱佐證的使用者 ID。這不會刪除 Discord 上的訊息，也不是「退出」：若記憶開啟，之後你發言時西寶會重新開始統計與記憶。
 - **伺服器管理員**可用 `/memory forget-user` 對其他成員做同樣的事。
 - **不要預覽**：訊息中加上 `nopreview`、`previewignore` 或 `fxignore`。
 - **刪除西寶的訊息**：在該訊息按 🗑️，或使用右鍵選單「刪除西寶訊息」。

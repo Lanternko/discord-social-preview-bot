@@ -1,3 +1,4 @@
+const memoryPrefs = require("../memory-preferences");
 // Target-aware context for imitation / "talk about X" requests.
 //
 // The per-call profile block in chain.js only ever describes the CURRENT
@@ -180,6 +181,7 @@ async function fetchUserSamples(channel, userId, beforeMessageId, botId, max = M
   const out = [];
   for (const m of messages.values()) {
     // newest-first
+    if (!memoryPrefs.canUseMessage(m, channel.guildId ?? m.guildId)) continue;
     if (m.author?.id !== userId) continue;
     if (botId && m.mentions?.users?.has?.(botId)) continue;
     const content = (m.content || "").replace(/\s+/g, " ").trim();

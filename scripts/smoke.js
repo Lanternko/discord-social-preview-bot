@@ -83,6 +83,7 @@ const {
   buildGroupCompareBlock,
 } = require("../src/ai/group-compare");
 const aiMemory = require("../src/ai/memory");
+const memoryDetails = require("../src/ai/memory-details");
 
 const {
   tierLabel: familiarityTierLabel,
@@ -1426,6 +1427,90 @@ it("attributes someone else's post by name", () => {
 });
 
 console.log("ai-memory");
+it("recalls only retained pairs in the requested scope and erases membership", () => {
+  const { conversationScope, wantsRecall } = require("../src/ai/conversation-recall");
+  const scope = (id, content) => conversationScope({
+    author: { id }, content, client: { user: { id: "99" } },
+  }, content);
+  const solo = scope("1", "<@99> 問題");
+  const group = scope("1", "<@99> <@!2> <@2>");
+  const channel = scope("1", "這個頻道");
+  const guild = scope("1", "整個伺服器");
+  assert.deepEqual(group, scope("2", "<@1>"));
+  assert.equal(wantsRecall("你记得我吗"), true);
+  assert.equal(wantsRecall("明天要吃什麼"), false);
+  assert.equal(wantsRecall("記得帶傘喔"), false);
+  withStoreFile(aiMemory, () => {
+    aiMemory.resetDistillLogCacheForTests();
+    aiMemory.aiConversationHistory.clear();
+    const add = (id, kind, text) => {
+      aiMemory.recordExchange("ch", "g", 8,
+        { content: text, userId: id, scope: kind },
+        { content: "答覆" + text, userId: "99" });
+    };
+    const read = (options = {}) => aiMemory.getConversationContext({
+      guildId: "g", channelId: "ch", userId: "1", scope: solo, query: "你記得我嗎",
+      maxTurns: 8, maxChars: 600, maxHits: 3, recall: true, ...options,
+    });
+    try {
+      add("1", undefined, "舊版大阪拉麵店");
+      add("2", solo, "不公開");
+      add("1", group, "小組內容");
+      add("3", channel, "頻道分享");
+      add("1", guild, "全群原文");
+      assert.deepEqual(read({ recall: false }).recent.map(t => t.content), ["舊版大阪拉麵店", "答覆舊版大阪拉麵店"]);
+      add(null, { kind: "scheduled" }, "排程故事");
+      assert.match(JSON.stringify(read({ recall: false }).recent), /排程故事/);
+      assert.doesNotMatch(read().block, /排程故事/);
+      assert.doesNotMatch(fs.readFileSync(aiMemory.DISTILL_LOG_PATH + ".bak", "utf8"), /排程故事/);
+      aiMemory.aiConversationHistory.clear(); // Cold session
+      assert.equal(read({ recall: false }).recent.length, 0);
+      assert.match(read({ query: "你記得我上次說的大阪拉綿店嗎" }).block, /舊版大阪拉麵店/);
+      assert.doesNotMatch(read().block, /不公開|小組內容|頻道分享|全群原文/);
+      assert.equal(read({ guildId: "other" }).block, "");
+      assert.equal(read({ channelId: "other" }).block, "");
+      assert.equal(read({ scope: guild }).block, "");
+      assert.equal(read({ scope: group, userId: "3" }).block, "");
+      assert.equal(read({ scope: scope("1", "<@2><@3>") }).block, "");
+      assert.match(read({ scope: group, userId: "2" }).block, /小組內容/);
+      assert.match(read({ scope: channel }).block, /頻道分享/);
+      assert.equal(read({ now: Date.now() + aiMemory.AI_TURN_LOG_RETENTION_MS + 1000 }).hits, 0);
+      add("1", solo, "第二題");
+      add("1", solo, "第三題");
+      const limited = read({ maxHits: 1, maxTurns: 2, maxChars: 130 });
+      assert.equal(limited.hits, 1);
+      assert.ok(limited.recent.length <= 2);
+      assert.ok(limited.block.length + limited.recent.reduce((n, t) => n + t.content.length, 0) <= 130);
+      assert.equal(read({ maxChars: 2 }).chars, 0);
+      aiMemory.deleteUserTurns("g", "2");
+      assert.equal(read({ scope: group }).hits, 0);
+      assert.doesNotMatch(fs.readFileSync(aiMemory.DISTILL_LOG_PATH + ".bak", "utf8"), /不公開|小組內容/);
+      assert.match(read().block, /大阪/);
+      add("1", solo, "舊".repeat(800) + "長尾關鍵字");
+      assert.match(read({ query: "上次說的長尾關鍵字" }).block, /長尾關鍵字/);
+      aiMemory.deleteGuildTurns("g");
+      assert.equal(read().hits, 0);
+    } finally {
+      aiMemory.aiConversationHistory.clear();
+      aiMemory.resetDistillLogCacheForTests();
+    }
+  });
+});
+
+it("specific recall outranks 15 newer details, including a typo or simplified text", () => {
+  const details = Array.from({ length: 16 }, (_, i) => ({
+    text: i === 15 ? "大阪拉麵店" : "最近玩遊戲" + i, lastSeenAt: Date.now() - i,
+  }));
+  for (const q of ["你記得我上次說的大阪拉麵店嗎", "你记得我上次说的大阪拉面店吗", "你記得我上次說的大阪垃麵店嗎"]) {
+    assert.ok(memoryDetails.detectMemoryRecallIntent(q));
+    assert.deepEqual(memoryDetails.pickDetails({ details }, q, { recall: true }), [details[15]]);
+  }
+  assert.equal(memoryDetails.pickDetails({ details }, "你記得我嗎", { recall: true }).length, 15);
+  assert.deepEqual(memoryDetails.pickDetails({ details }, "你記得我上次說的棒球隊嗎", { recall: true }), []);
+  const entries = [{ text: "Valorant" }, { text: "Valoranx" }];
+  assert.deepEqual(memoryDetails.selectRelevantDetails(entries, "Valoranx"), [entries[1], entries[0]]);
+});
+
 it("records prompt history in memory and durable distill log on disk", () => {
   withStoreFile(aiMemory, () => {
     aiMemory.aiConversationHistory.clear();
@@ -2446,7 +2531,6 @@ const {
   runConsolidation,
   resetForTests: resetExtractorForTests,
 } = require("../src/ai/observation-extractor");
-const memoryDetails = require("../src/ai/memory-details");
 
 console.log("observation-extractor");
 it("shouldExtract false when no pending", () => {

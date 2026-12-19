@@ -1,3 +1,4 @@
+const memoryPrefs = require("../memory-preferences");
 // Extra story material: what the REST of the server is talking about, and who
 // the cast is.
 //
@@ -84,9 +85,10 @@ async function fetchChannelTopics(guild, { excludeChannelId, botUserId } = {}) {
   const results = await Promise.all(
     channels.map(async (channel) => {
       try {
+        if (!require("../memory-access").publicSource(channel, guild)) return null;
         const fetched = await channel.messages.fetch({ limit: FETCH_LIMIT });
         const lines = [...fetched.values()]
-          .filter((m) => !m.author?.bot && m.author?.id !== botUserId)
+          .filter((m) => memoryPrefs.canUseMessage(m, guild.id) && !m.author?.bot && m.author?.id !== botUserId)
           .map((m) => ({
             name: sanitizeName(
               m.member?.displayName || m.author?.globalName || m.author?.username,
@@ -184,7 +186,8 @@ function buildStoryMaterialBlock({ channelTopics = [], memberInterests = [] } = 
 // smaller story, losing the reply is a dead 西寶.
 async function buildStoryMaterial(message) {
   const guild = message?.guild;
-  if (!guild) return "";
+  const version = memoryPrefs.revision(guild?.id);
+  if (!guild || !memoryPrefs.canUseMessage(message, guild.id)) return "";
   let channelTopics = [];
   let memberInterests = [];
   try {
@@ -200,6 +203,7 @@ async function buildStoryMaterial(message) {
   } catch (err) {
     console.warn(`[story-material] member interests failed: ${err.message}`);
   }
+  if (version !== memoryPrefs.revision(guild.id)) return "";
   const block = buildStoryMaterialBlock({ channelTopics, memberInterests });
   if (block) {
     console.log(
