@@ -30,6 +30,7 @@ const {
 const { fetchPixivMeta, fetchPixivPageSizes } = require("./platforms/pixiv");
 const { buildBilibiliPayload } = require("./platforms/bilibili");
 const { buildThreadsPayload } = require("./platforms/threads");
+const { buildSpoilerPreview } = require("./spoiler-preview");
 const { t } = require("./system-text");
 
 // Per-host visual cues for the OG-recovery embed. Helps users recognise the
@@ -79,9 +80,16 @@ function buildFacebookPayload(url) {
 // OG recovery, since the primary's stub would otherwise be "recovered" as-is.
 // It also strips the media off some image posts; the media lookup (started now,
 // awaited only at the embed check, seconds later) lets validation catch that.
-async function buildTwitterPayload(url) {
+async function buildTwitterPayload(url, spoiler) {
   const meta = await fetchTweetMeta(url);
   const { addTranslationButton } = require('./translation-preview');
+  if (spoiler && meta) {
+    return addTranslationButton({
+      embeds: [buildTwitterCardEmbed(url, meta)],
+      spoilerImages: meta.photos,
+      videoAttachment: meta.video,
+    }, meta);
+  }
   const secondaryUrl = replaceHostFixer(url, FIXER_TWITTER_SECONDARY);
   if (R18_SPOILER_ENABLED && meta?.sensitive && meta.photos.length > 0) {
     return addTranslationButton(buildSensitiveTwitterPayload(url, meta, secondaryUrl), meta);
@@ -161,7 +169,7 @@ function buildTwitterCarouselPayload(url, meta) {
 // signal. With pixiv's own metadata the bot can do both: hide an R-18 work
 // behind spoilered attachments, and show a multi-page work as a gallery.
 // Single-page all-ages works keep the phixiv unfurl, which is already right.
-async function buildPixivPayload(url) {
+async function buildPixivPayload(url, spoiler) {
   const meta = await fetchPixivMeta(url);
   const payload = buildSimpleFixerPayload(url, RECOVER_PROFILES.pixiv);
   if (!meta) return payload;
@@ -180,7 +188,7 @@ async function buildPixivPayload(url) {
       sourceUrl: url,
     };
   }
-  if (meta.images.length > 1) {
+  if (meta.images.length > 1 || (spoiler && meta.images.length)) {
     const panorama = await isPixivPanoramaCandidate(meta);
     console.log(
       `[pixiv] gallery images=${meta.images.length}/${meta.pageCount}${panorama ? " panorama?" : ""} ${url}`,
@@ -203,49 +211,53 @@ async function isPixivPanoramaCandidate(meta) {
   return isPanoramaCandidate(await fetchPixivPageSizes(meta.illustId));
 }
 
-async function buildPreviewPayloads(urls) {
-  const tasks = urls.map(async (url) => {
-    try {
-      if (isBahamutUrl(url)) return await buildBahamutPayload(url);
-      if (isPttUrl(url)) return await buildPttPayload(url);
-      if (isPinterestUrl(url)) return await buildPinterestPayload(url);
-      if (isInstagramUrl(url)) return await buildInstagramPayload(url);
-      if (isBilibiliUrl(url)) return await buildBilibiliPayload(url);
-      if (isThreadsUrl(url)) return await buildThreadsPayload(url);
-      if (isTwitterUrl(url)) {
-        console.log(`[preview] fixer twitter ${url}`);
-        return await buildTwitterPayload(url);
-      }
-      if (isRedditUrl(url)) {
-        console.log(`[preview] fixer reddit ${url}`);
-        return buildSimpleFixerPayload(url, RECOVER_PROFILES.reddit);
-      }
-      if (isPixivUrl(url)) {
-        console.log(`[preview] fixer pixiv ${url}`);
-        return await buildPixivPayload(url);
-      }
-      if (isBlueskyUrl(url)) {
-        console.log(`[preview] fixer bluesky ${url}`);
-        return buildSimpleFixerPayload(url, RECOVER_PROFILES.bluesky);
-      }
-      if (isFacebookUrl(url)) {
-        console.log(`[preview] fixer facebook ${url}`);
-        return buildFacebookPayload(url);
-      }
-
-      console.log(`[preview] fixer generic ${url}`);
-      return buildSimpleFixerPayload(url, RECOVER_PROFILES.generic);
-    } catch (error) {
-      console.warn(
-        `[preview] payload build failed for ${url}: ${error.message}`,
-      );
-      // Even on builder error, hand back a generic fixer URL with OG recovery
-      // so the user still gets something. Never silently drop a URL.
-      return buildSimpleFixerPayload(url, RECOVER_PROFILES.generic);
+async function buildPayload(url, spoiler) {
+  try {
+    if (isBahamutUrl(url)) return await buildBahamutPayload(url);
+    if (isPttUrl(url)) return await buildPttPayload(url);
+    if (isPinterestUrl(url)) return await buildPinterestPayload(url);
+    if (isInstagramUrl(url)) return await buildInstagramPayload(url);
+    if (isBilibiliUrl(url)) return await buildBilibiliPayload(url);
+    if (isThreadsUrl(url)) return await buildThreadsPayload(url);
+    if (isTwitterUrl(url)) {
+      console.log(`[preview] fixer twitter ${url}`);
+      return await buildTwitterPayload(url, spoiler);
     }
-  });
+    if (isRedditUrl(url)) {
+      console.log(`[preview] fixer reddit ${url}`);
+      return buildSimpleFixerPayload(url, RECOVER_PROFILES.reddit);
+    }
+    if (isPixivUrl(url)) {
+      console.log(`[preview] fixer pixiv ${url}`);
+      return await buildPixivPayload(url, spoiler);
+    }
+    if (isBlueskyUrl(url)) {
+      console.log(`[preview] fixer bluesky ${url}`);
+      return buildSimpleFixerPayload(url, RECOVER_PROFILES.bluesky);
+    }
+    if (isFacebookUrl(url)) {
+      console.log(`[preview] fixer facebook ${url}`);
+      return buildFacebookPayload(url);
+    }
 
-  return Promise.all(tasks);
+    console.log(`[preview] fixer generic ${url}`);
+    return buildSimpleFixerPayload(url, RECOVER_PROFILES.generic);
+  } catch (error) {
+    console.warn(
+      `[preview] payload build failed for ${url}: ${error.message}`,
+    );
+    // Even on builder error, hand back a generic fixer URL with OG recovery
+    // so the user still gets something. Never silently drop a URL.
+    return buildSimpleFixerPayload(url, RECOVER_PROFILES.generic);
+  }
+}
+
+async function buildPreviewPayloads(links) {
+  return Promise.all(links.map(async (link) => {
+    const { url, spoiler } = typeof link === "string" ? { url: link } : link;
+    const payload = await buildPayload(url, spoiler);
+    return spoiler ? buildSpoilerPreview(url, payload) : payload;
+  }));
 }
 
 module.exports = { buildPreviewPayloads };

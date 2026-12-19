@@ -10,7 +10,7 @@ const {
   ALIAS_PASSIVE_ENABLED,
   AI_LONG_TERM_MEMORY_ENABLED,
 } = require("./config");
-const { shouldIgnoreMessage, extractSupportedUrls } = require("./url-routing");
+const { shouldIgnoreMessage, extractPreviewLinks } = require("./url-routing");
 const { buildPreviewPayloads } = require("./preview");
 const { nativeEmbedsCover } = require("./native-embed");
 const { sendTranslationStubs, preferSelfCards } = require("./translation-preview");
@@ -256,7 +256,8 @@ async function onMessageCreate(message) {
     return;
   }
 
-  const urls = extractSupportedUrls(message.content);
+  const links = extractPreviewLinks(message.content);
+  const urls = links.map(({ url }) => url);
   if (urls.length === 0) return;
 
   const processingKey = buildMessageProcessingKey(message, urls);
@@ -275,7 +276,7 @@ async function onMessageCreate(message) {
 
   try {
     const payloads = preferSelfCards(
-      await buildPreviewPayloads(urls),
+      await buildPreviewPayloads(links),
       canSuppressEmbeds(message),
     );
     if (await nativeEmbedsCover(message, payloads)) {

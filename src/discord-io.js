@@ -1,4 +1,5 @@
 const {
+  MessageFlags,
   PermissionsBitField,
   AttachmentBuilder,
   EmbedBuilder,
@@ -18,6 +19,7 @@ const {
   embedHasPostMedia,
   hasMeaningfulText,
 } = require("./viewer-cards");
+const { spoilerLink } = require("./spoiler-preview");
 const { fetchVideoAttachment } = require("./video");
 const { findBrokenEmbedVideo } = require("./embed-video-check");
 const { fetchSpoilerImageAttachments } = require("./image-attachment");
@@ -451,22 +453,29 @@ async function sendPreviews(message, payloads, options = {}) {
     try {
       sentMessage = await postOutgoing(message, {
         ...base,
-        allowedMentions: { repliedUser: false },
+        allowedMentions: base.flags === MessageFlags.IsComponentsV2
+          ? { repliedUser: false, parse: [] }
+          : { repliedUser: false },
       });
     } catch (error) {
-      // The attached video was over what Discord actually accepts here (our
-      // per-tier cap is a guess). Resend as if the download had missed, so the
-      // post still gets its fixer/cover preview instead of nothing at all.
-      if (!isUploadTooLarge(error) || !payload.videoAttachment || !base.files)
-        throw error;
-      const bytes = base.files[0]?.attachment?.length ?? "?";
-      console.log(
-        `[video] upload rejected 413 bytes=${bytes} tier=${message.guild?.premiumTier ?? "?"} guild=${message.guild?.id ?? "?"} → resend without video`,
-      );
-      base = await resolveOutgoing(payload, message, {
-        ...options,
-        fetchVideoAttachment: async () => null,
-      });
+      if (base.flags === MessageFlags.IsComponentsV2 && error?.code === 50035) {
+        // Discord rejected the card. Never retry with a public fixer.
+        base = spoilerLink(payload.sourceUrl);
+      } else {
+        // The attached video was over what Discord actually accepts here (our
+        // per-tier cap is a guess). Resend as if the download had missed, so the
+        // post still gets its fixer/cover preview instead of nothing at all.
+        if (!isUploadTooLarge(error) || !payload.videoAttachment || !base.files)
+          throw error;
+        const bytes = base.files[0]?.attachment?.length ?? "?";
+        console.log(
+          `[video] upload rejected 413 bytes=${bytes} tier=${message.guild?.premiumTier ?? "?"} guild=${message.guild?.id ?? "?"} → resend without video`,
+        );
+        base = await resolveOutgoing(payload, message, {
+          ...options,
+          fetchVideoAttachment: async () => null,
+        });
+      }
       sentMessage = await postOutgoing(message, {
         ...base,
         allowedMentions: { repliedUser: false },

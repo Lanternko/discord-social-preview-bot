@@ -76,7 +76,7 @@ const SUPPORTED_HOSTS = new Set([
   ...BILIBILI_HOSTS,
 ]);
 
-const URL_REGEX = /https?:\/\/[^\s<>()]+/gi;
+const URL_REGEX = /https?:\/\/(?:(?!\|\|)[^\s<>()])+/gi;
 const IGNORE_MARKERS = ["fxignore", "previewignore", "nopreview"];
 
 const UNIVERSAL_TRACKING_PARAMS = [
@@ -146,12 +146,22 @@ function normalizeUrl(rawUrl) {
   return url.toString();
 }
 
-function extractSupportedUrls(content) {
-  const matches = content.match(URL_REGEX) || [];
-  const urls = [];
-  const seen = new Set();
-
-  for (const raw of matches) {
+// Keep offsets until after classifying each occurrence. A hidden copy wins
+// when tracking parameters make two different spellings normalize alike.
+function extractPreviewLinks(content) {
+  const spans = [];
+  let start = null;
+  for (const token of content.matchAll(/\\[\s\S]|(`+)[\s\S]*?\1|\|\|/g)) {
+    if (token[0] !== "||") continue;
+    if (start === null) start = token.index + 2;
+    else {
+      spans.push([start, token.index]);
+      start = null;
+    }
+  }
+  const links = new Map();
+  for (const match of content.matchAll(URL_REGEX)) {
+    const raw = match[0];
     let parsed;
     try {
       parsed = new URL(raw);
@@ -165,11 +175,15 @@ function extractSupportedUrls(content) {
       continue;
 
     const normalized = normalizeUrl(parsed.toString());
-    if (seen.has(normalized)) continue;
-    seen.add(normalized);
-    urls.push(normalized);
+    const spoiler = spans.some(([from, to]) => match.index >= from && match.index < to);
+    if (!links.has(normalized) || spoiler)
+      links.set(normalized, { url: normalized, spoiler });
   }
-  return urls;
+  return [...links.values()];
+}
+
+function extractSupportedUrls(content) {
+  return extractPreviewLinks(content).map(({ url }) => url);
 }
 
 function replaceHostFixer(originalUrl, fixerHost) {
@@ -285,6 +299,7 @@ module.exports = {
   HOST_GATED_TRACKING_PARAMS,
   normalizeUrl,
   extractSupportedUrls,
+  extractPreviewLinks,
   replaceHostFixer,
   buildFallbackUrl,
   shouldIgnoreMessage,

@@ -265,14 +265,25 @@ async function handleTranslationInteraction(interaction, client, deps = {}) {
   // A translation takes seconds and deferUpdate shows nothing, so the button
   // itself turns into a locked 翻譯中… right away (also stops double clicks).
   // 查看原文 needs no model call and stays a plain ack.
-  if (translated) await interaction.update({ components: buttons(post, 'busy') });
+  // A spoiler is revealed per viewer. Never edit its public container.
+  const spoiler = interaction.message?.flags?.has(MessageFlags.IsComponentsV2);
+  if (spoiler) await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  else if (translated) await interaction.update({ components: buttons(post, 'busy') });
   else await interaction.deferUpdate();
   try {
     const original = await originalPost(post, deps);
     if (!original?.text || original.text.length > 12000) throw new Error('Post unavailable');
     const result = translated ? await translateCached(original.text, deps, interaction.user.id, interaction.guildId) : { text: original.text };
+    if (spoiler) {
+      await interaction.editReply({ content: trimDescription(result.text, 2000), allowedMentions: { parse: [] } });
+      return true;
+    }
     await interaction.editReply(renderInPlace(interaction.message, post, result.text, translated));
   } catch {
+    if (spoiler) {
+      await interaction.editReply({ content: '目前無法翻譯，請稍後再試或開啟原文。' });
+      return true;
+    }
     // Only the failure is private: the public preview goes back to how it was.
     if (translated) await interaction.editReply({ components: buttons(post) }).catch(() => {});
     await interaction.followUp({ content: '目前無法翻譯，請稍後再試或開啟原文。', flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });

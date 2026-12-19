@@ -53,6 +53,7 @@ async function lookupTweet(statusId) {
         .filter((item) => item.type === "photo")
         .slice(0, TWEET_MAX_IMAGES)
         .map((item) => ({ width: item.width, height: item.height })),
+      video: media.find((item) => item.type === "video" || item.type === "gif")?.url,
       hasNonPhotoMedia: media.some((item) => item.type !== "photo"),
       text: tweet.text || "",
       language: tweet.lang || tweet.language || "",
