@@ -161,8 +161,8 @@ Log prefix: `[ai]`.
 
 `aiConversationHistory: Map<channelId, { turns: Array<{role, content}>, lastActivity }>` holds per-channel rolling history.
 
-- `generateAIReply` reads via `getChannelAIHistory(channelId)` and prepends to the current user turn when building `messages[]` (OpenAI-compat) or `contents[]` (Gemini, via `buildGeminiContents` role mapping `assistant→model`).
-- After a successful reply, both sides of the exchange are saved via `recordAITurn(channelId, role, content, maxTurns)` — `maxTurns` comes from the guild's tier config.
+- `generateAIReply` reads scoped pairs via [getConversationContext](../src/ai/memory.js) and prepends to the current user turn when building `messages[]` (OpenAI-compat) or `contents[]` (Gemini, via `buildGeminiContents` role mapping `assistant→model`).
+- After a successful reply, both sides of the exchange are saved via `recordExchange(channelId, guildId, maxTurns, question, answer)` — `maxTurns` comes from the guild's tier config.
 - Turns beyond `tierConfig.memoryMaxTurns * 2` entries are evicted from the head.
 - Channels inactive beyond `AI_MEMORY_TTL_MS` are dropped by `cleanupAIConversationHistory()`.
 
@@ -170,10 +170,10 @@ Log prefix: `[ai]`.
 
 Avoids silent channels lingering in RAM forever:
 
-1. **Lazy** — on every `getChannelAIHistory()` read.
+1. **Lazy** — on each live history or conversation context read.
 2. **Periodic** — `setInterval(cleanupAIConversationHistory, AI_MEMORY_SWEEP_INTERVAL_MS)` where sweep = `max(60s, AI_MEMORY_TTL_MS/4)`. The interval is `.unref()`'d so it doesn't block process exit.
 
-No persistence — restart clears everything.
+Restart clears the live window. Explicit recall can still retrieve [retained exchanges](memory.md) from the same channel.
 
 ## Long-term memory (evidence pipeline)
 

@@ -1,5 +1,24 @@
 # 西寶的對話記憶
 
+## 對話回想
+
+[conversationScope](../src/ai/conversation-recall.js) 在發言時判斷範圍，同一筆問答只歸一類。先核對伺服器與頻道，再核對成員 ID。小組優先於整群與頻道用詞。舊資料沒有分組資訊，只供原發言者在原頻道回想。
+
+| 範圍 | 例子 | 可以查到 |
+|---|---|---|
+| 個人 | 你還記得我上次說的大阪拉麵店嗎 | 本人在此頻道的個人問答，同伺服器另有個人印象 |
+| 小組 | @小安 還記得我們上次聊過的露營嗎 | 本人和訊息中明確 @ 的其他成員組成同一名單，順序不拘，單獨問答排除 |
+| 頻道 | 這個頻道之前聊過的露營 | 同頻道曾明確說「這個頻道」「本頻道」等的共用問答 |
+| 整群 | 整個伺服器常聊什麼 | 既有伺服器摘要，不跨頻道搜尋問答原文 |
+
+這是回想時的檢索界線。頻道裡的回覆仍對頻道成員可見。平常聊天可依方案讀當下頻道前文，既有成員印象及群組摘要仍以伺服器為界。問答查詢不索引任意群聊。明確回想時停用額外的近期群聊視窗。
+
+[記錄與刪除](../src/ai/memory.js) 沿用 ai-turn-log.json，每頻道最多 500 筆發言（每組問答兩筆），預設保存 90 天，查詢先排除過期資料。一般聊天只看短期視窗。開啟長期記憶時，詢問「上次」「你記得」等才檢索保留的問答。忘記成員會連同包含該成員的小組問答與備份一起清除。
+
+[文字搜尋](../src/ai/memory-search.js) 做簡繁與大小寫正規化，最多八個關鍵詞，四字以上的非純數字詞允許一個字的增刪改。按相關性排序，同分優先近期。只送命中處附近的片段，引用使用 user 角色，不新增模型呼叫。一般回想取最新細節，指定主題優先找舊命中項。
+
+用 [設定](env.md) 控制長度與引用組數。字元預算不含當前訊息、直接回覆的引用與來源、技能素材或基本人格。日誌查 `scope`、`recall_hits`、`memory_chars`。跑 `npm run test:pure` 驗證跨人、跨頻道、錯字、過期、刪除、讀取上限及第 16 筆舊細節。
+
 ## 從症狀找入口
 
 | 症狀 | 追查順序 | 驗收 |
@@ -7,7 +26,7 @@
 | 忘記剛才的對話 | [短期記憶](ai-providers.md#short-term-conversation-memory) → [memory.js](../src/ai/memory.js) | 核對頻道、輪數、過期時間 |
 | 記錯人或綽號 | [別名](../src/ai/alias-extractor.js) → [人物解析](../src/ai/target-context.js) | 分開核對發言者和被提及者 |
 | 長期印象沒有更新 | [背景掃描](../src/ai/profile-sweep.js) → [證據提取](../src/ai/observation-extractor.js) → [儲存](../src/user-profile-store.js) | 同訊息去重，不同訊息可累積證據 |
-| 已存入卻沒想起 | [generateAIReply](../src/ai/chain.js) → [detectMemoryRecallIntent、pickDetails](../src/ai/memory-details.js) | 先查過期及摘要排除，再比對相關性與新舊排序，見[已知反例](../todo.md) |
+| 已存入卻沒想起 | [generateAIReply](../src/ai/chain.js) → [detectMemoryRecallIntent、pickDetails](../src/ai/memory-details.js) | 先查過期及摘要排除，再比對相關性與新舊排序 |
 | 刪除個人或群組資料 | [指令](../src/commands.js) → [eraseUserData、eraseGuildData](../src/data-erasure.js) | 用隔離資料檢查權限、範圍及其他群組不受影響 |
 
 跑 `npm run test:pure` 和 `npm run test:circuit`。排查時使用合成資料，不把真實聊天寫入測試或交接。重新蒸餾會改寫資料，需先核對[維護與 watchdog](deploy.md)，確認已授權、備份及停止寫入。
@@ -28,7 +47,7 @@ Per-user profiles in `data/user-profiles.json` ([user-profile-store.js](../src/u
 
 **Full fields cap by priority, uncited observations carry over.** When a field overflows its max, `capByPriority` keeps stable evidence first, then more distinct messages, then most recent `lastSeenAt` — never list position. (Until 2026-10-07 it cut by position; models echo old items before new ones, so a full field of evidence-less legacy items — the 2026-09-27 prose→items conversion — silently ate every new observation, and the profile froze at「0 則佐證，最後確認 09-24」.) `selectConsolidatedItems` reports which observations reached a surviving item; `setProfileItems(…, consumed)` drops those, carries the rest to the next pass (`carried` counter, max `OBSERVATION_MAX_CARRY` = 2, evidence-less ones dropped), and leaves observations appended mid-call untouched. Only *fresh* (uncarried) observations count toward the consolidation trigger. Guild profiles use the same two rules. Log: `[consolidate] … cited=N/M obs`.
 
-**Two tiers: outline + detail pool.** The items above are the *outline* (12 slots, always in the system prompt). Every observation is also upserted into `entry.details` (`appendObservations` → `upsertDetails`; no LLM call): bigram-Jaccard ≥ 0.6 counts as the same trait re-worded and pools evidence, cap `DETAIL_MAX` = 40 by `capByPriority`, stale after 180 days. Profiles from before the pool are seeded on read by `detailsOf` (evidence-backed items + pending observations). Consolidation offers the best `DETAIL_CONSOLIDATION_OFFER` = 12 details not already present as observations as `D*` sources — the outline is distilled from the pool, and citing a detail re-confirms an item (`lastSeenAt` moves, real message evidence). Details reach a reply only through [memory-details.js](../src/ai/memory-details.js), as a user-role turn (it changes per message, so it stays out of the cache-stable system prompt): bigram / ascii-word overlap with the message, minus a stoplist and the person's own pool-common tokens → ≤ 3 details; a recall question (「你記得我什麼」「你對 X 有什麼印象」「我是怎樣的人」) → the newest 15 for the speaker and/or named targets. Group-compare snippets get the top 2 details. `/memory show` lists the pool. Log: `[ai] … details=N`.
+**Two tiers: outline + detail pool.** The items above are the *outline* (12 slots, always in the system prompt). Every observation is also upserted into `entry.details` (`appendObservations` → `upsertDetails`; no LLM call): bigram-Jaccard ≥ 0.6 counts as the same trait re-worded and pools evidence, cap `DETAIL_MAX` = 40 by `capByPriority`, stale after 180 days. Profiles from before the pool are seeded on read by `detailsOf` (evidence-backed items + pending observations). Consolidation offers the best `DETAIL_CONSOLIDATION_OFFER` = 12 details not already present as observations as `D*` sources — the outline is distilled from the pool, and citing a detail re-confirms an item (`lastSeenAt` moves, real message evidence). Details reach a reply only through [memory-details.js](../src/ai/memory-details.js), as a user-role turn (it changes per message, so it stays out of the cache-stable system prompt): bigram / ascii-word overlap with the message, minus a stoplist and the person's own pool-common tokens → ≤ 3 details; a general recall question → up to 15 recent details. A specific question prioritizes topic matches. Group-compare snippets get the top 2 details. `/memory show` lists the pool. Log: `[ai] … details=N`.
 
 **Theseus's ship: decay + history.** An item unconfirmed for `ITEM_STALE_MS` (120 d) is hidden at render time and dropped at the next consolidation — impressions must keep earning their place, first impressions can't anchor forever. New observations win on conflict; evaluative wording (praise *or* put-downs) and 西寶's own reactions are not traits. `profileHistory` keeps the last 5 rendered profiles (pushed only when the text changes) so drift is auditable. `/memory show` lists each item with its 佐證 count and 最後確認 date. 暱稱 is a Discord display name (joke decorations included) — a form of address only, never「自稱」or trait evidence.
 

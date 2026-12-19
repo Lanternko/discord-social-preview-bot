@@ -1,6 +1,8 @@
 const {
   AI_PROVIDER_FORCE,
   AI_LONG_TERM_MEMORY_ENABLED,
+  AI_MEMORY_CONTEXT_CHARS,
+  AI_MEMORY_RECALL_LIMIT,
   AI_FREE_DAILY_LIMIT,
   AI_OWNER_DAILY_LIMIT,
   AI_PEAK_PREFER_FALLBACK,
@@ -55,7 +57,8 @@ const { findReplyProvenance, buildProvenanceBlock } = require("../message-proven
 const { getTierConfig, TIER_REQUIRES_KEY } = require("../tier-config");
 const { isDeepSeekPeak } = require("./peak-hours");
 const { buildUserTurn } = require("./persona");
-const { getChannelAIHistory, recordAITurn } = require("./memory");
+const { getConversationContext, recordExchange } = require("./memory");
+const { conversationScope, wantsRecall } = require("./conversation-recall");
 const { t, allVariants } = require("../system-text");
 const {
   fetchGroupContext,
@@ -932,7 +935,28 @@ async function generateAIReply(message, userText, options = {}) {
   if (rateLimited) return quotaReply(limitReason);
   if (guildChain.length === 0) return null;
   const userTurn = buildUserTurn(message, userText, buildImageNote(images.length));
-  const history = includeHistory ? getChannelAIHistory(message.channelId) : [];
+  const scope = conversationScope(message, userText);
+  const recalling = includeHistory && includeContext && wantsRecall(userText);
+  const personal = scope.kind === "personal";
+  const localContext = personal || scope.kind === "channel";
+  // Use one budget for history, profiles and live background. Never cut a
+  // prompt instruction, a user/assistant pair or the current request in half.
+  let remaining = AI_MEMORY_CONTEXT_CHARS;
+  const take = (block) => {
+    if (!block || block.length > remaining) return "";
+    remaining -= block.length;
+    return block;
+  };
+  const conversation = includeHistory && includeContext && scope.kind !== "guild"
+    ? getConversationContext({
+        guildId: message.guildId, channelId: message.channelId, userId: message.author?.id,
+        scope, query: userText, recall: recalling && AI_LONG_TERM_MEMORY_ENABLED,
+        maxTurns: tierConfig.memoryMaxTurns, maxHits: AI_MEMORY_RECALL_LIMIT,
+        maxChars: Math.floor(remaining * 0.55),
+      })
+    : { recent: [], block: "", hits: 0, chars: 0 };
+  remaining -= conversation.chars;
+  const history = conversation.recent;
   let turns = [...history, { role: "user", content: userTurn }];
 
   // System-prompt assembly is ordered most-stable → most-volatile so the
@@ -959,24 +983,21 @@ async function generateAIReply(message, userText, options = {}) {
   // identity (not topic), so it goes in for ALL tiers including brief — the
   // ~300 token cost buys 西寶 the ability to greet 摯友 vs 剛認識 differently
   // without us hand-curating any list.
-  const roster = includeContext
+  const roster = includeContext && !recalling && personal
     ? withConfirmedAliases(message.guildId, getFamiliarityRoster(message.guildId))
     : [];
-  if (roster.length > 0) {
-    persona += buildFamiliarityBlock(roster);
-  }
+  const rosterBlock = roster.length ? buildFamiliarityBlock(roster) : "";
 
-  // Guild profile before the user profile: it is the same for everyone in the
-  // guild, so it extends the cached prefix; the user block differs per speaker.
+  persona += take(rosterBlock);
   let profileBlock = "";
   if (AI_LONG_TERM_MEMORY_ENABLED && includeContext) {
-    const guildProfile = getGuildProfile(message.guildId);
-    const guildBlock = buildGuildProfileBlock(guildProfile);
-    if (guildBlock) persona += guildBlock;
-
-    const userProfile = getUserProfile(message.guildId, message.author?.id);
-    profileBlock = buildUserProfileBlock(userProfile);
-    if (profileBlock) persona += profileBlock;
+    if (scope.kind === "guild" || (!recalling && personal)) {
+      persona += take(buildGuildProfileBlock(getGuildProfile(message.guildId)));
+    }
+    if (personal) {
+      profileBlock = take(buildUserProfileBlock(getUserProfile(message.guildId, message.author?.id)));
+      persona += profileBlock;
+    }
   }
 
   // Mode-specific rules are appended last so they can narrow output format
@@ -987,20 +1008,18 @@ async function generateAIReply(message, userText, options = {}) {
   // system prompt) so user-controlled Discord text stays out of the highest-
   // privilege area and the system-prompt suffix stays cache-stable. We FETCH
   // group context here but DEFER injecting it until after target resolution,
-  // because an imitation request suppresses it (see below).
+  // so the most recent lines can fit the remaining memory budget.
   let groupContextSize = 0;
   let groupContextLines = null;
   let groupBlock = "";
-  if (includeContext && tierConfig.groupContextCount > 0 && message.channel) {
+  if (includeContext && !recalling && localContext && tierConfig.groupContextCount > 0 && message.channel) {
     const ctx = await fetchGroupContext(
       message.channel,
       tierConfig.groupContextCount,
       message.id,
       message.client?.user?.id,
     );
-    groupContextSize = ctx.length;
     groupContextLines = ctx;
-    groupBlock = buildGroupContextBlock(ctx);
   }
 
   // Target-aware imitation/mention context: when the request is about a
@@ -1017,12 +1036,12 @@ async function generateAIReply(message, userText, options = {}) {
   let compareCtxSize = 0;
   let detailBlock = "";
   let detailCtxSize = 0;
-  if (includeContext && message.channel) {
+  if (includeContext && message.channel && (personal || (scope.kind === "group" && !recalling))) {
     imitationActive = detectImitationIntent(userText);
-    const knownProfiles = AI_LONG_TERM_MEMORY_ENABLED
+    const knownProfiles = AI_LONG_TERM_MEMORY_ENABLED && imitationActive
       ? listUserProfiles(message.guildId)
       : [];
-    const targets = resolveTargets(
+    const targets = recalling ? [] : resolveTargets(
       message,
       userText,
       groupContextLines,
@@ -1057,7 +1076,7 @@ async function generateAIReply(message, userText, options = {}) {
     // 「群組裡誰最…／給出排名」: the question is about the whole group, which
     // neither the speaker profile nor target resolution covers. See
     // group-compare.js. People already in the target block are skipped.
-    if (AI_LONG_TERM_MEMORY_ENABLED && !imitationActive && detectGroupCompareIntent(userText)) {
+    if (AI_LONG_TERM_MEMORY_ENABLED && personal && !recalling && !imitationActive && detectGroupCompareIntent(userText)) {
       const people = selectCompareCandidates({
         roster,
         groupEntries: groupContextLines,
@@ -1075,8 +1094,8 @@ async function generateAIReply(message, userText, options = {}) {
 
     // Second memory tier: details from the speaker's (and any target's)
     // detail pool that this message touches — or all of them when the
-    // message asks what 西寶 remembers. See memory-details.js.
-    if (AI_LONG_TERM_MEMORY_ENABLED && !imitationActive) {
+    // message asks for an overview. See memory-details.js.
+    if (AI_LONG_TERM_MEMORY_ENABLED && !imitationActive && personal) {
       const recall = detectMemoryRecallIntent(userText);
       const authorId = message.author?.id;
       const people = [];
@@ -1097,6 +1116,18 @@ async function generateAIReply(message, userText, options = {}) {
       detailBlock = buildMemoryDetailsBlock(people);
       if (detailBlock) detailCtxSize = people.reduce((n, p) => n + p.details.length, 0);
     }
+  }
+
+  targetBlock = take(targetBlock);
+  compareBlock = take(compareBlock);
+  detailBlock = take(detailBlock);
+  if (!detailBlock) detailCtxSize = 0;
+  if (!targetBlock) targetCtxSize = 0;
+  if (!compareBlock) compareCtxSize = 0;
+  if (groupContextLines) {
+    const visible = groupContextLines.slice();
+    while (visible.length && !(groupBlock = take(buildGroupContextBlock(visible)))) visible.shift();
+    groupContextSize = visible.length;
   }
 
   // Reply context (the reference itself was resolved at the top of the call).
@@ -1153,6 +1184,9 @@ async function generateAIReply(message, userText, options = {}) {
   if (detailBlock) {
     turns.splice(turns.length - 1, 0, { role: "user", content: detailBlock });
   }
+  if (conversation.block) {
+    turns.splice(turns.length - 1, 0, { role: "user", content: conversation.block });
+  }
   if (provenanceBlock) {
     turns.splice(turns.length - 1, 0, { role: "user", content: provenanceBlock });
   }
@@ -1192,27 +1226,21 @@ async function generateAIReply(message, userText, options = {}) {
       message.author?.globalName ||
       message.author?.username;
     if (recordMemory) {
-      recordAITurn(message.channelId, "user", userTurn, tierConfig.memoryMaxTurns, {
-        guildId: message.guildId,
-        userId: message.author?.id,
-        displayName,
-      });
-      recordAITurn(message.channelId, "assistant", capped, tierConfig.memoryMaxTurns, {
-        guildId: message.guildId,
-        userId: message.client?.user?.id,
-        displayName: message.client?.user?.username || "西寶",
-      });
+      recordExchange(message.channelId, message.guildId, tierConfig.memoryMaxTurns,
+        { content: userTurn, scope, userId: message.author?.id, displayName },
+        { content: capped, userId: message.client?.user?.id, displayName: message.client?.user?.username || "西寶" },
+      );
     }
     const isPremium = isGuildKeyUsable(message.guildId) || DEEPSEEK_PREMIUM_GUILD_IDS.includes(message.guildId);
     console.log(
-      `[ai] used ${result.provider.label} tier=${tierConfig.tier} premium=${isPremium} len=${result.text.length} history_before=${history.length} group_ctx=${groupContextSize} target_ctx=${targetCtxSize} compare_ctx=${compareCtxSize} details=${detailCtxSize} reply_ctx=${replyBlock ? 1 : 0} provenance=${provenanceBlock ? 1 : 0} images=${images.length} roster=${roster.length} profile=${profileBlock ? 1 : 0} extra_ctx=${extraUserContext ? extraUserContext.length : 0}`,
+      `[ai] used ${result.provider.label} tier=${tierConfig.tier} premium=${isPremium} len=${result.text.length} history_before=${history.length} scope=${scope.kind} recall_hits=${conversation.hits} memory_chars=${AI_MEMORY_CONTEXT_CHARS - remaining} group_ctx=${groupContextSize} target_ctx=${targetCtxSize} compare_ctx=${compareCtxSize} details=${detailCtxSize} reply_ctx=${replyBlock ? 1 : 0} provenance=${provenanceBlock ? 1 : 0} images=${images.length} roster=${roster.length} profile=${profileBlock ? 1 : 0} extra_ctx=${extraUserContext ? extraUserContext.length : 0}`,
     );
 
     if (AI_LONG_TERM_MEMORY_ENABLED && recordMemory) {
       const guildId = message.guildId;
       const userId = message.author?.id;
       const runChain = runMemoryChain;
-      if (guildId && userId) {
+      if (guildId && userId && personal) {
         appendPendingInteraction(guildId, userId, displayName, userText, capped, {
           messageId: message.id,
           source: "direct",

@@ -1,3 +1,4 @@
+const { inScope, selectConversation } = require("./conversation-recall");
 const fs = require("node:fs");
 const path = require("node:path");
 const { AI_MEMORY_TTL_MS, AI_TURN_LOG_RETENTION_DAYS } = require("../config");
@@ -49,7 +50,7 @@ function cleanContent(content) {
   return content.replace(CONTROL_CHARS_RE, " ").trim();
 }
 
-function recordDistillTurn(channelId, role, content, meta = {}) {
+function appendDistillTurn(channelId, role, content, meta) {
   if (!channelId || !role) return;
   const clean = cleanContent(content);
   if (!clean) return;
@@ -68,13 +69,18 @@ function recordDistillTurn(channelId, role, content, meta = {}) {
     at: now,
     userId: meta.userId || null,
     displayName: meta.displayName || null,
+    ...(meta.scope ? { scope: meta.scope } : {}),
   });
   entry.lastActivity = now;
   if (entry.turns.length > DISTILL_LOG_MAX_TURNS_PER_CHANNEL) {
     entry.turns = entry.turns.slice(-DISTILL_LOG_MAX_TURNS_PER_CHANNEL);
   }
   data.channels[channelId] = entry;
-  saveDistillLog();
+  return true;
+}
+
+function recordDistillTurn(channelId, role, content, meta = {}) {
+  if (appendDistillTurn(channelId, role, content, meta)) saveDistillLog();
 }
 
 // saveDistillLog copies the previous file to .bak first, so after removing
@@ -89,8 +95,8 @@ function scrubDistillLogBackup() {
 
 // Erasure: one member's turns in one guild, plus 西寶's reply to each (the
 // pair is recorded back to back, and the reply quotes/answers them). The
-// short-term prompt history of the touched channels goes too — its turns
-// carry no user id to filter on.
+// short-term history of touched channels goes too. A shared exchange is
+// removed as a unit if the person was in its member list.
 function deleteUserTurns(guildId, userId) {
   if (!guildId || !userId) return 0;
   const data = loadDistillLog();
@@ -100,7 +106,7 @@ function deleteUserTurns(guildId, userId) {
     const kept = [];
     let dropReply = false;
     for (const turn of entry.turns) {
-      const theirs = turn.userId === userId;
+      const theirs = turn.userId === userId || turn.scope?.members?.includes(userId);
       if (theirs || (dropReply && turn.role === "assistant")) {
         removed += 1;
         dropReply = theirs;
@@ -179,23 +185,64 @@ function cleanupAIConversationHistory() {
 function getChannelAIHistory(channelId) {
   cleanupAIConversationHistory();
   const entry = aiConversationHistory.get(channelId);
-  return entry ? entry.turns : [];
+  return entry ? entry.turns.map(({ role, content }) => ({ role, content })) : [];
+}
+
+// On ordinary turns use only the live window. Explicit recall can also search
+// retained pairs after restart. The log is already capped and erased in place.
+function getConversationContext({ guildId, channelId, userId, scope, recall, now = Date.now(), ...options }) {
+  cleanupAIConversationHistory();
+  const live = aiConversationHistory.get(channelId)?.turns || [];
+  const log = recall && guildId && scope.kind !== "guild" ? loadDistillLog().channels[channelId] : null;
+  const durable = log?.guildId === guildId && Array.isArray(log?.turns);
+  const turns = durable ? log.turns : live;
+  const pairs = [];
+  for (let i = turns.length - 2; i >= 0; i--) {
+    const user = turns[i], reply = turns[i + 1];
+    if (user.role !== "user" || reply.role !== "assistant") continue;
+    if (!durable && user.guildId !== guildId) continue;
+    if (!(user.at >= now - AI_TURN_LOG_RETENTION_MS)) continue;
+    // Scheduled posts stay visible in live channel chat only. They have no
+    // human author and must never be revived as somebody's personal memory.
+    const scheduled = !recall && !user.userId && user.scope?.kind === "scheduled"
+      && (scope.kind === "personal" || scope.kind === "channel");
+    if (!scheduled && !inScope(user, scope, userId)) continue;
+    if (typeof user.content !== "string" || typeof reply.content !== "string") continue;
+    const recent = !durable || i >= turns.length - live.length;
+    pairs.push([{ ...user, recent }, reply]);
+  }
+  return selectConversation({ pairs, scope, recall, ...options });
 }
 
 function recordAITurn(channelId, role, content, maxTurns, meta = {}) {
+  recordTurns(channelId, maxTurns, [{ role, content, ...meta }]);
+}
+
+function recordExchange(channelId, guildId, maxTurns, question, answer) {
+  recordTurns(channelId, maxTurns, [
+    { ...question, role: "user", guildId },
+    { ...answer, role: "assistant", guildId },
+  ]);
+}
+
+function recordTurns(channelId, maxTurns, turns) {
   const now = Date.now();
   let entry = aiConversationHistory.get(channelId);
   if (!entry) {
     entry = { turns: [], lastActivity: now };
     aiConversationHistory.set(channelId, entry);
   }
-  entry.turns.push({ role, content });
+  for (const turn of turns) entry.turns.push({ ...turn, at: now });
   entry.lastActivity = now;
   const maxEntries = maxTurns * 2;
   if (entry.turns.length > maxEntries) {
     entry.turns = entry.turns.slice(-maxEntries);
   }
-  recordDistillTurn(channelId, role, content, meta);
+  let changed = false;
+  for (const turn of turns) {
+    if (appendDistillTurn(channelId, turn.role, turn.content, turn)) changed = true;
+  }
+  if (changed) saveDistillLog();
 }
 
 const AI_MEMORY_SWEEP_INTERVAL_MS = Math.max(
@@ -229,7 +276,9 @@ module.exports = {
   aiConversationHistory,
   cleanupAIConversationHistory,
   getChannelAIHistory,
+  getConversationContext,
   recordAITurn,
+  recordExchange,
   recordDistillTurn,
   deleteUserTurns,
   deleteGuildTurns,

@@ -18,7 +18,7 @@ const {
   orderScheduledChainForPeak,
   runProviderChain,
 } = require("./ai/chain");
-const { recordAITurn } = require("./ai/memory");
+const { recordExchange } = require("./ai/memory");
 const { screenPersonaReply } = require("./ai/meta-leak");
 const { enforceTraditional } = require("./traditional");
 const {
@@ -402,17 +402,13 @@ async function executeScheduledTask(schedule, client, options = {}) {
     // so long-term memory extraction (observation-extractor guards on
     // `!userId`) never attributes it to a member. Store the UNRESOLVED
     // `capped` text (`:name:` form), same reasoning as ai/chain.js.
-    recordAITurn(
-      channelId,
-      "user",
-      `（系統：接下來這一則「${taskLabel}」是你自己按排程主動發到頻道的——是你本人發的，不是任何群友貼的。）`,
-      tierConfig.memoryMaxTurns,
-      { guildId },
-    );
     // The quiz (answer included) rides along so she can tell whoever asks.
     const remembered = quizText ? `${capped}\n\n${quizText}` : capped;
-    recordAITurn(channelId, "assistant", remembered, tierConfig.memoryMaxTurns, {
-      guildId,
+    recordExchange(channelId, guildId, tierConfig.memoryMaxTurns, {
+      content: `（系統：接下來這一則「${taskLabel}」是你自己按排程主動發到頻道的——是你本人發的，不是任何群友貼的。）`,
+      scope: { kind: "scheduled" },
+    }, {
+      content: remembered,
       userId: client.user?.id,
       displayName: client.user?.username || "西寶",
     });

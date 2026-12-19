@@ -1,6 +1,6 @@
 # Privacy Policy / 隱私權政策
 
-**Last updated / 最後更新：2026-10-11**
+**Last updated / 最後更新：2026-12-20**
 
 This policy covers the Discord application **西寶** (application ID `1491051091524059316`, "the bot"), operated by an individual developer (GitHub: [Lanternko](https://github.com/Lanternko)). The bot is open source: <https://github.com/Lanternko/discord-social-preview-bot>.
 
@@ -35,10 +35,12 @@ The bot does not read direct messages for these features, does not read voice ch
 
 All stored data lives on a single server operated by the developer.
 
+When asked to remember, the bot may send relevant excerpts from retained exchanges to its language providers. Personal exchanges are retrieved for the original speaker in the same channel. Group exchanges require the same participants (speaker plus explicitly mentioned members). Channel-scoped exchanges can be recalled by others in that channel. Server-wide recall uses summaries. Replies are visible in the channel. Deleting your history also removes shared exchanges that list you as a participant.
+
 | Data | Contents | Retention |
 |---|---|---|
 | Short-term conversation memory | Recent turns between members and the bot in a channel | In memory only; cleared after 30 minutes of inactivity or on restart. |
-| Conversation log | Messages sent to the bot and its replies, with user ID, display name and time | 90 days, and never more than the most recent 500 turns per channel. Your own entries are deleted earlier on request (section 6). |
+| Conversation log | Messages sent to the bot and its replies, with user ID, display name, time, scope and explicitly mentioned group members’ IDs | 90 days, at most 500 messages per channel including replies. Your own entries are deleted earlier on request (section 6). |
 | Member memory | Per server and per member: display name, short notes about speaking style, frequent topics and interaction preferences, nicknames, and the IDs and times of the messages that support each note | Notes that are not re-confirmed are dropped after roughly 120 to 180 days. Deleted on request (section 6). |
 | Server memory | Per server: frequent topics, interaction style, running jokes, plus short excerpts of recent chat waiting to be summarised | Notes not re-confirmed are dropped after about 60 days. Excerpts are removed once summarised; a member's lines are removed earlier on request (section 6). |
 | Activity count | Per server and per member: display name and number of messages | Until the member deletes it (section 6) or the bot is removed from the server. |
@@ -131,10 +133,12 @@ This policy may be updated when the bot's features change. The date at the top s
 
 所有資料都存在開發者自行管理的單一伺服器上。
 
+詢問過去的對話時，西寶可能將相關問答片段提供給語言模型。個人問答限原發言者在原頻道查找，小組問答限相同成員（發言者與明確標註的成員）在原頻道查找。明確指定頻道的問答可由該頻道其他成員回想。整群回想使用摘要。回覆在頻道內可見。刪除個人紀錄時，也會移除將你列為參與者的小組問答。
+
 | 資料 | 內容 | 保存期限 |
 |---|---|---|
 | 短期對話記憶 | 頻道中成員與西寶最近的對話 | 只在記憶體；閒置 30 分鐘或重啟後清除。 |
-| 對話紀錄 | 傳給西寶的訊息與她的回覆，含使用者 ID、顯示名稱、時間 | 90 天，且每頻道最多保留最近 500 輪；你自己的紀錄可依請求提前刪除（第 6 節）。 |
+| 對話紀錄 | 傳給西寶的訊息與她的回覆，含使用者 ID、顯示名稱、時間、範圍與明確標註的小組成員 ID | 90 天，每頻道最多 500 筆發言（含回覆）；你自己的紀錄可依請求提前刪除（第 6 節）。 |
 | 成員記憶 | 每個伺服器、每位成員：顯示名稱、說話風格／常聊話題／互動偏好的簡短紀錄、暱稱，以及佐證訊息的 ID 與時間 | 沒有再被印證的紀錄約 120 至 180 天後移除；可依請求刪除（第 6 節）。 |
 | 伺服器記憶 | 每個伺服器：常聊話題、互動風格、群內梗，以及等待整理的近期對話短片段 | 沒有再被印證的紀錄約 60 天後移除；片段整理後即刪除，成員的片段可依請求提前刪除（第 6 節）。 |
 | 活躍度統計 | 每個伺服器、每位成員：顯示名稱與訊息數 | 直到成員自行刪除（第 6 節），或西寶被移出該伺服器。 |
