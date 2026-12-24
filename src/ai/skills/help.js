@@ -24,6 +24,7 @@ const { AI_FREE_DAILY_LIMIT, DEEPSEEK_PREMIUM_GUILD_IDS } = require("../../confi
 const { getGuildTier } = require("../../tier-store");
 const { TIER_UI_LABELS } = require("../../tier-config");
 const { getGuildLanguage } = require("../../language-store");
+const { isRepostPoliceOn } = require("../../repost-store");
 const { getGuildAiChatMode } = require("../../ai-chat-store");
 const { languageSpec } = require("../../reply-language");
 const { hasGuildApiKey, isGuildKeyUsable } = require("../guild-key-store");
@@ -137,6 +138,7 @@ function buildGuildStatusBlock(guild) {
     getGuildAiChatMode(guild.id) === "direct"
       ? "聊天觸發（/ai-chat）：關閉——只有直接 @西寶 才會回，回覆西寶的訊息、@everyone 不會"
       : "聊天觸發（/ai-chat）：開啟——直接 @西寶、回覆西寶的訊息、@everyone 都會叫出西寶",
+    `海巡警察（/repost-police，抓重複貼文）：${isRepostPoliceOn(guild.id) ? "開啟" : "關閉"}`,
     describeQuota(guild.id),
     describeSchedules(guild.id, TASK_TYPES),
   ].join("\n");

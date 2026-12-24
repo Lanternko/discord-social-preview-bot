@@ -3789,6 +3789,7 @@ console.log("data erasure / retention");
   const aiChatStore = require("../src/ai-chat-store");
   const guildKeyStore = require("../src/ai/guild-key-store");
   const provenanceStore = require("../src/message-provenance");
+  const repostStore = require("../src/repost-store");
 
   const STORE_FILES = [
     profileStore.STORE_PATH,
@@ -3805,6 +3806,7 @@ console.log("data erasure / retention");
     guildKeyStore.STORE_PATH,
     departures.STORE_PATH,
     provenanceStore.PROVENANCE_STORE_PATH,
+    repostStore.STORE_PATH,
   ];
   const resetAllStores = () => {
     profileStore.resetCacheForTests();
@@ -3819,6 +3821,7 @@ console.log("data erasure / retention");
     guildKeyStore.resetCacheForTests();
     departures.resetCacheForTests();
     provenanceStore.resetCacheForTests();
+    repostStore.resetCacheForTests();
   };
   // Starts from EMPTY stores (files removed, not just snapshotted) so nothing
   // already on disk can leak into the assertions.
@@ -3963,6 +3966,7 @@ console.log("data erasure / retention");
         languageStore.setGuildLanguage(id, "ja");
         aiChatStore.setGuildAiChatMode(id, aiChatStore.AI_CHAT_MODES.find((m) => m !== aiChatStore.DEFAULT_AI_CHAT_MODE));
         guildKeyStore.setGuildApiKey(id, `sk-${id}`);
+        repostStore.setRepostPolice(id, true);
         scheduleStore.addSchedule({ guildId: id, channelId: `c-${id}`, createdBy: "u-alice" });
       }
       assert.deepEqual(erasure.listStoredGuildIds().sort(), [G, H]);

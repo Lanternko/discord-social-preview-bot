@@ -7,7 +7,7 @@
   "type": "commonjs",
   "scripts": {
     "start": "node src/index.js",
-    "test": "npm run test:pure && npm run test:routing && npm run test:circuit && npm run test:voice && npm run test:skills && npm run test:translation && npm run test:memory",
+    "test": "npm run test:pure && npm run test:routing && npm run test:circuit && npm run test:voice && npm run test:skills && npm run test:translation && npm run test:memory && npm run test:repost",
     "test:translation": "node scripts/smoke-translation.js",
     "eval:translation": "node scripts/eval-translation.js",
     "eval:translation-filter": "node scripts/eval-translation-filter.js",
@@ -17,7 +17,8 @@
     "test:voice": "node scripts/smoke-voice.js",
     "test:skills": "node scripts/smoke-skills.js",
     "memory:setup": "node scripts/setup-memory-model.js",
-    "test:memory": "node scripts/smoke-memory.js"
+    "test:memory": "node scripts/smoke-memory.js",
+    "test:repost": "node scripts/smoke-repost.js"
   },
   "engines": {
     "node": ">=24"

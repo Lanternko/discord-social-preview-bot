@@ -1,0 +1,283 @@
+#!/usr/bin/env node
+// 海巡警察：貼文比對、開罰條件、頻道可見範圍、保存期限與刪除。
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const { ChannelType, PermissionsBitField } = require("discord.js");
+
+process.env.DISCORD_TOKEN ||= "smoke-dummy";
+const store = require("../src/repost-store");
+const prefs = require("../src/memory-preferences");
+const { eraseUserData } = require("../src/data-erasure");
+const { postKeyOf, policeReposts } = require("../src/repost-police");
+const { handleInteraction, REPOST_POLICE_COMMAND } = require("../src/commands");
+const { runWithLanguage } = require("../src/system-text");
+
+const { ViewChannel, ReadMessageHistory, ManageGuild } = PermissionsBitField.Flags;
+const READ = [ViewChannel, ReadMessageHistory];
+const bits = (flags) => new PermissionsBitField(flags);
+const NOW = Date.now();
+const HOUR = 3600_000;
+const URL_A = "https://x.com/a/status/123";
+
+function samePost(...urls) {
+  const keys = urls.map(postKeyOf);
+  assert.ok(keys[0], urls[0]);
+  for (const [i, key] of keys.entries()) assert.equal(key, keys[0], urls[i]);
+}
+
+function testKeys() {
+  samePost(URL_A, "https://twitter.com/b/status/123/photo/1", "https://mobile.twitter.com/i/web/status/123?lang=en");
+  samePost("https://www.threads.com/@a/post/AbC_1", "https://threads.net/@b/post/AbC_1/media?igshid=1");
+  samePost("https://www.instagram.com/p/AbC/?img_index=2", "https://instagram.com/reel/AbC/", "https://www.instagram.com/someone/p/AbC/");
+  samePost("https://redd.it/abc", "https://old.reddit.com/r/x/comments/abc/title/", "https://www.reddit.com/r/x/comments/abc");
+  samePost("https://www.pixiv.net/en/artworks/9", "https://www.pixiv.net/member_illust.php?mode=medium&illust_id=9");
+  samePost("https://www.bilibili.com/video/BV1xx/?p=1", "https://bilibili.com/video/BV1xx");
+  samePost("https://forum.gamer.com.tw/C.php?bsn=1&snA=2&tnum=3", "https://m.gamer.com.tw/forum/C.php?bsn=1&snA=2");
+  samePost("https://www.ptt.cc/bbs/NBA/M.1.A.2.html", "https://ptt.cc/bbs/NBA/M.1.A.2.html");
+  samePost("https://www.pinterest.com/pin/77/", "https://tw.pinterest.com/pin/some-title--77/");
+  samePost("https://www.facebook.com/a/posts/pfbid0X/", "https://m.facebook.com/a/posts/pfbid0X");
+  const different = [
+    ["https://www.threads.com/@a/post/AbC", "https://www.threads.com/@a/post/aBc"],
+    ["https://www.reddit.com/r/x/comments/abc/t/c1/", "https://www.reddit.com/r/x/comments/abc/t/"],
+    ["https://www.bilibili.com/video/BV1xx?p=2", "https://www.bilibili.com/video/BV1xx"],
+    ["https://forum.gamer.com.tw/C.php?bsn=1&snA=2", "https://forum.gamer.com.tw/C.php?bsn=1&snA=3"],
+    ["https://www.facebook.com/watch/?v=1", "https://www.facebook.com/watch/?v=2"],
+  ];
+  for (const [a, b] of different) assert.notEqual(postKeyOf(a), postKeyOf(b), a);
+  for (const url of [
+    "https://x.com/a", "https://www.threads.com/@a", "https://www.instagram.com/a/",
+    "https://www.instagram.com/stories/a/", "https://www.reddit.com/r/x/", "https://b23.tv/",
+    "https://www.ptt.cc/bbs/NBA/index.html", "https://www.facebook.com/a", "https://forum.gamer.com.tw/B.php?bsn=1",
+    "https://www.pinterest.com/a/board/", "https://bsky.app/profile/a", "https://www.pixiv.net/users/1",
+  ]) assert.equal(postKeyOf(url), null, url);
+}
+
+// A guild where @everyone reads #pub and #pub2, and only the mod role #priv.
+function makeGuild(id) {
+  const everyone = { id };
+  const mod = { id: "mod" };
+  const roles = new Map([[id, everyone], ["mod", mod]]);
+  roles.every = (fn) => [...roles.values()].every(fn);
+  const guild = { id, roles: { everyone, cache: roles }, sent: [], modIds: new Set() };
+  const channels = new Map();
+  guild.members = {
+    me: { id: "bot" },
+    fetch: async (userId) => ({ id: userId, displayName: `名_${userId}` }),
+  };
+  guild.channels = {
+    fetch: async (cid) => {
+      if (!channels.has(cid)) throw Object.assign(new Error("Unknown Channel"), { code: 10003 });
+      return channels.get(cid);
+    },
+  };
+  guild.addChannel = (cid, { modOnly = false, overwrites = [], type = ChannelType.GuildText, parent } = {}) => {
+    const channel = {
+      id: cid, guildId: id, type, parent, store: new Map(), isThread: () => Boolean(parent),
+      permissionOverwrites: { cache: new Map(overwrites.map((o) => [o.id, { id: o.id, allow: bits(o.allow ?? []), deny: bits(o.deny ?? []) }])) },
+      permissionsFor: (who) => bits(!modOnly || who.id === "mod" || guild.modIds.has(who.id) ? READ : []),
+    };
+    channel.messages = {
+      fetch: async ({ message }) => {
+        if (channel.error) throw channel.error;
+        const found = channel.store.get(message);
+        if (!found) throw Object.assign(new Error("Unknown Message"), { code: 10008 });
+        return found;
+      },
+    };
+    channels.set(cid, channel);
+    return channel;
+  };
+  guild.channelMap = channels;
+  guild.addChannel("pub");
+  guild.addChannel("pub2");
+  guild.addChannel("priv", { modOnly: true });
+  return guild;
+}
+
+let nextId = 1;
+function post(guild, userId, channelId, ageMs = 0) {
+  const channel = guild.channelMap.get(channelId);
+  const id = `m${nextId++}`;
+  const message = {
+    id, guildId: guild.id, guild, channelId, channel,
+    author: { id: userId, username: userId }, member: { id: userId, displayName: `名_${userId}` },
+    createdTimestamp: NOW - ageMs, url: `https://discord.com/channels/${guild.id}/${channelId}/${id}`,
+    reply: async (payload) => { guild.sent.push(payload); },
+  };
+  channel.store.set(id, message);
+  return message;
+}
+
+let guildNo = 0;
+function freshGuild() {
+  const guild = makeGuild(`repost-g${++guildNo}`);
+  store.setRepostPolice(guild.id, true);
+  return guild;
+}
+
+async function testTickets() {
+  let g = makeGuild("repost-off");
+  await policeReposts(post(g, "a", "pub", HOUR), [URL_A]);
+  assert.equal(await policeReposts(post(g, "b", "pub"), [URL_A]), false, "off by default");
+  assert.ok(!store.listGuildIds().includes(g.id), "nothing stored while off");
+
+  g = freshGuild();
+  const first = post(g, "a", "pub", 3 * 24 * HOUR);
+  assert.equal(await policeReposts(first, [URL_A]), false);
+  assert.equal(await policeReposts(first, [URL_A]), false, "same event twice");
+  const again = post(g, "b", "pub2");
+  assert.equal(await policeReposts(again, ["https://twitter.com/z/status/123", URL_A]), true);
+  assert.equal(await policeReposts(again, [URL_A]), false, "redelivered repost is ticketed once");
+  assert.equal(g.sent.length, 1);
+  assert.equal(
+    g.sent[0].content,
+    `🚨 海巡警察！這篇 @名\\_a <t:${Math.floor(first.createdTimestamp / 1000)}:R> 就貼過了 → ${first.url}`,
+  );
+  assert.deepEqual(g.sent[0].allowedMentions, { parse: [], repliedUser: false });
+  assert.equal(await policeReposts(post(g, "a", "pub"), [URL_A]), false, "own post again");
+  await runWithLanguage("en", () => policeReposts(post(g, "c", "pub"), [URL_A]));
+  assert.match(g.sent[1].content, /^🚨 Repost police!/);
+  assert.equal(await policeReposts(post(freshGuild(), "b", "pub"), [URL_A]), false, "other guild");
+
+  g = freshGuild();
+  await policeReposts(post(g, "a", "pub", store.REPOST_WINDOW_MS + HOUR), [URL_A]);
+  assert.equal(await policeReposts(post(g, "b", "pub"), [URL_A]), false, "older than 7 days");
+
+  // Deleted original: no ticket, and the next poster becomes the original.
+  g = freshGuild();
+  const deleted = post(g, "a", "pub", 2 * HOUR);
+  await policeReposts(deleted, [URL_A]);
+  g.channelMap.get("pub").store.delete(deleted.id);
+  assert.equal(await policeReposts(post(g, "b", "pub", HOUR), [URL_A]), false);
+  assert.equal(await policeReposts(post(g, "c", "pub"), [URL_A]), true);
+  assert.match(g.sent[0].content, /名\\_b/);
+
+  // An outage is not a deletion: stay quiet, keep the record.
+  g = freshGuild();
+  await policeReposts(post(g, "a", "pub", HOUR), [URL_A]);
+  g.channelMap.get("pub").error = new Error("503");
+  assert.equal(await policeReposts(post(g, "b", "pub2"), [URL_A]), false);
+  g.channelMap.get("pub").error = null;
+  assert.equal(await policeReposts(post(g, "c", "pub2"), [URL_A]), true);
+  assert.match(g.sent[0].content, /名\\_a/);
+
+  // Threads share links are resolved before comparing.
+  g = freshGuild();
+  await policeReposts(post(g, "a", "pub", HOUR), ["https://www.threads.com/@a/post/XyZ"]);
+  assert.equal(await policeReposts(post(g, "b", "pub"), ["https://www.threads.com/share/qq"], {
+    resolveThreads: async (url) => (url.includes("/share/") ? "https://www.threads.com/@a/post/XyZ" : url),
+  }), true);
+
+  // A failed send must not escape into the preview flow.
+  const broken = post(g, "c", "pub");
+  broken.reply = async () => { throw new Error("Missing Permissions"); };
+  assert.equal(await policeReposts(broken, ["https://www.threads.com/@a/post/XyZ"]), false);
+}
+
+async function testVisibility() {
+  const attempt = async (setup, from, to, userId = "b") => {
+    const g = freshGuild();
+    setup?.(g);
+    await policeReposts(post(g, "a", from, HOUR), [URL_A]);
+    return policeReposts(post(g, userId, to), [URL_A]);
+  };
+  assert.equal(await attempt(null, "priv", "pub"), false, "reposter can't see it");
+  assert.equal(await attempt((g) => g.modIds.add("b"), "priv", "pub"), false, "bystanders can't see it");
+  assert.equal(await attempt((g) => g.modIds.add("b"), "priv", "priv"), true, "same private channel");
+  assert.equal(await attempt((g) => {
+    g.modIds.add("b");
+    g.addChannel("priv2", { modOnly: true });
+  }, "priv", "priv2"), true, "same audience");
+  assert.equal(await attempt((g) => {
+    g.addChannel("muted", { overwrites: [{ id: "mod", deny: [ViewChannel] }] });
+  }, "muted", "pub"), false, "a role is shut out of the source");
+  assert.equal(await attempt((g) => {
+    g.modIds.add("b");
+    g.addChannel("guest", { modOnly: true, overwrites: [{ id: "visitor", allow: [ViewChannel] }] });
+  }, "priv", "guest"), false, "a named guest can't see the source");
+  assert.equal(await attempt((g) => {
+    g.addChannel("pt", { type: ChannelType.PrivateThread, parent: g.channelMap.get("pub") });
+  }, "pt", "pub"), false, "private thread");
+  assert.equal(await attempt((g) => {
+    g.addChannel("th", { type: ChannelType.PublicThread, parent: g.channelMap.get("pub") });
+  }, "th", "pub"), true, "public thread of the same channel");
+
+  // A private original must not mask a later public one.
+  const g = freshGuild();
+  await policeReposts(post(g, "a", "priv", 2 * HOUR), [URL_A]);
+  await policeReposts(post(g, "c", "pub", HOUR), [URL_A]);
+  assert.equal(await policeReposts(post(g, "b", "pub"), [URL_A]), true);
+  assert.match(g.sent[0].content, /名\\_c/);
+}
+
+async function testData() {
+  const onDisk = () => JSON.parse(fs.readFileSync(store.STORE_PATH, "utf8"));
+  const g = freshGuild();
+  await policeReposts(post(g, "a", "pub", HOUR), [URL_A]);
+  await policeReposts(post(g, "b", "pub"), [URL_A]);
+  assert.deepEqual(Object.keys(onDisk()[g.id]), ["x:123"]);
+  assert.deepEqual(Object.keys(onDisk()[g.id]["x:123"][0]).sort(), ["c", "m", "t", "u"]);
+
+  assert.equal(eraseUserData(g.id, "a").reposts, 1);
+  assert.deepEqual(onDisk()[g.id]["x:123"].map((s) => s.u), ["b"]);
+
+  prefs.setEnabled(g.id, "quiet", false);
+  await policeReposts(post(g, "quiet", "pub"), ["https://x.com/a/status/456"]);
+  assert.equal(onDisk()[g.id]["x:456"], undefined, "/memory off is not recorded");
+  prefs.deleteGuild(g.id);
+
+  assert.ok(store.pruneExpiredSightings(NOW + store.REPOST_WINDOW_MS + 1) >= 1);
+  assert.deepEqual(onDisk()[g.id], {}, "expired records go, the setting stays");
+
+  for (let i = 0; i < 8; i++) {
+    store.recordSightings(g.id, ["x:9"], { messageId: `s${i}`, channelId: "pub", userId: `u${i}`, at: NOW + i });
+  }
+  const kept = onDisk()[g.id]["x:9"];
+  assert.equal(kept.length, store.MAX_SIGHTINGS_PER_POST);
+  assert.equal(kept[0].m, "s0", "the original poster is never pushed out");
+}
+
+async function testCommand() {
+  const guildId = "repost-cmd";
+  const run = async (mode, perms = []) => {
+    let content;
+    await handleInteraction({
+      commandName: REPOST_POLICE_COMMAND.name, guildId, user: { id: "admin" },
+      member: { permissions: bits(perms) }, inGuild: () => true,
+      isChatInputCommand: () => true, isButton: () => false, isStringSelectMenu: () => false,
+      isMessageContextMenuCommand: () => false, isContextMenuCommand: () => false,
+      isAutocomplete: () => false, isModalSubmit: () => false,
+      options: { getString: () => mode },
+      reply: async (p) => { content = p.content; },
+    }, {});
+    return content;
+  };
+  assert.match(await run(null), /海巡警察：關閉/);
+  assert.match(await run("on"), /需要「管理伺服器」/);
+  assert.equal(store.isRepostPoliceOn(guildId), false);
+  await run("on", [ManageGuild]);
+  store.resetCacheForTests();
+  assert.equal(store.isRepostPoliceOn(guildId), true, "survives a restart");
+  assert.match(await run(null), /海巡警察：開啟/);
+  store.recordSightings(guildId, ["x:1"], { messageId: "m", channelId: "c", userId: "u", at: NOW });
+  await run("off", [ManageGuild]);
+  assert.doesNotMatch(fs.readFileSync(store.STORE_PATH, "utf8"), /repost-cmd/, "off deletes the records");
+}
+
+async function main() {
+  const files = [store.STORE_PATH, prefs.STORE_PATH];
+  const saved = files.map((f) => (fs.existsSync(f) ? fs.readFileSync(f) : null));
+  fs.rmSync(store.STORE_PATH, { force: true });
+  try {
+    testKeys();
+    await testTickets();
+    await testVisibility();
+    await testData();
+    await testCommand();
+    console.log("Repost police checks passed");
+  } finally {
+    files.forEach((f, i) => (saved[i] ? fs.writeFileSync(f, saved[i]) : fs.rmSync(f, { force: true })));
+  }
+}
+
+main().then(() => process.exit(0), (error) => { console.error(error); process.exit(1); });

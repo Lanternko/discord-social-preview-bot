@@ -26,6 +26,7 @@ CommonJS modules under `src/`. Entry point is [src/index.js](../src/index.js); e
 |---|---|
 | 啟動、設定與指令 | [index](../src/index.js)、[config](../src/config.js)、[commands](../src/commands.js)、[presence](../src/presence.js)、[guild-welcome](../src/guild-welcome.js)、[utils](../src/utils.js)、[typing](../src/typing.js)、[system-text](../src/system-text.js)、[language-store](../src/language-store.js) |
 | 網址解析、預覽與防雷 | [url-routing](../src/url-routing.js)、[preview](../src/preview.js)、[spoiler-preview](../src/spoiler-preview.js)、[discord-io](../src/discord-io.js)、[native-embed](../src/native-embed.js)、[embeds](../src/embeds.js)、[viewer-cards](../src/viewer-cards.js)、[og-fallback](../src/og-fallback.js)、[embed-video-check](../src/embed-video-check.js)、[video](../src/video.js)、[image-attachment](../src/image-attachment.js)、[panorama](../src/panorama.js)、[html-text](../src/html-text.js)、[reaction-delete](../src/reaction-delete.js) |
+| 海巡警察（重複貼文） | [repost-police](../src/repost-police.js)、[repost-store](../src/repost-store.js) |
 | 平台路由 | [platforms/threads](../src/platforms/threads.js)、[platforms/twitter](../src/platforms/twitter.js)、[platforms/instagram](../src/platforms/instagram.js)、[platforms/bilibili](../src/platforms/bilibili.js)、[platforms/pinterest](../src/platforms/pinterest.js)、[platforms/pixiv](../src/platforms/pixiv.js)、[platforms/bahamut](../src/platforms/bahamut.js)、[platforms/ptt](../src/platforms/ptt.js) |
 | 來源解析與抓取 | [probe](../src/probe.js)、[threads-probe.cjs](../src/threads-probe.cjs)、[threads-graphql](../src/threads-graphql.js)、[threads-url](../src/threads-url.js)、[instagram-url](../src/instagram-url.js)、[instagram-embed](../src/instagram-embed.js)、[bahamut-fetch](../src/bahamut-fetch.js)、[bahamut-session](../src/bahamut-session.js)、[ptt-fetch](../src/ptt-fetch.js) |
 | 翻譯、用語及簡繁 | [translation-preview](../src/translation-preview.js)、[ai/translation](../src/ai/translation.js)、[ai/translation-policy](../src/ai/translation-policy.js)、[ai/translation-glossary.json](../src/ai/translation-glossary.json)、[traditional](../src/traditional.js)、[s2t-map.json](../src/s2t-map.json)、[reply-language](../src/reply-language.js) |
@@ -41,6 +42,6 @@ CommonJS modules under `src/`. Entry point is [src/index.js](../src/index.js); e
 
 All scoped — grep one to isolate a subsystem:
 
-`[preview]` · `[threads-meta]` · `[threads-gql]` · `[ai]` · `[group-context]` · `[probe]` · `[permissions]` · `[mention]` · `[commands]` · `[delete]` · `[sticker]` · `[emoji]` · `[presence]`
+`[preview]` · `[threads-meta]` · `[threads-gql]` · `[ai]` · `[group-context]` · `[probe]` · `[permissions]` · `[mention]` · `[commands]` · `[delete]` · `[sticker]` · `[emoji]` · `[presence]` · `[repost]`
 
 [測試選擇與隔離要求](scripts.md)

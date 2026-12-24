@@ -29,6 +29,7 @@ const {
   checkAndHandleEmptyEmbeds,
 } = require("./discord-io");
 const { shouldHandleMention, handleMention } = require("./mention");
+const { policeReposts } = require("./repost-police");
 const { handleReactionDelete } = require("./reaction-delete");
 const { sendGuildWelcome } = require("./guild-welcome");
 const { loadStickerLibrary } = require("./stickers");
@@ -260,6 +261,10 @@ async function onMessageCreate(message) {
   const links = extractPreviewLinks(message.content);
   const urls = links.map(({ url }) => url);
   if (urls.length === 0) return;
+
+  // Ahead of the 60 s preview dedupe, which would hide a quick repost. Runs
+  // beside the preview and never throws.
+  policeReposts(message, urls);
 
   const processingKey = buildMessageProcessingKey(message, urls);
   if (inFlightReplies.has(processingKey)) {

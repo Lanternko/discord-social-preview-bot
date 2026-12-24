@@ -18,6 +18,7 @@ npm run test:circuit # scripts/smoke-ai-circuit.js
 npm run test:voice   # scripts/smoke-voice.js
 npm run test:skills  # scripts/smoke-skills.js
 npm run test:translation # scripts/smoke-translation.js
+npm run test:repost  # scripts/smoke-repost.js
 ```
 
 ## scripts/smoke.js — pure functions
@@ -64,6 +65,10 @@ Branches covered:
 - **Reaction delete** ([reaction-delete.js](../src/reaction-delete.js)) — `handleReactionDelete` authorization matrix with mocked Discord objects (fetchReference / member fetch / permissionsFor): link poster deletes / random user can't / `ManageMessages` mod can / never deletes a non-西寶 message / ignores non-🗑️ / ignores bot reactors. Lives here (not pure smoke) because the auth path needs async Discord I/O.
 
 **When to run**: any reorder of the `if` ladder in `buildThreadsPayload`, any change to `buildPreviewPayloads` dispatch order, any new branch in a platform builder, or any change to `reaction-delete.js` authorization.
+
+## scripts/smoke-repost.js — 海巡警察
+
+`npm run test:repost`。用假的 Discord 物件驗證貼文比對、開罰條件、頻道可見範圍、重複事件、過期與刪除。改 `repost-police.js`、`repost-store.js` 或 `/repost-police` 時執行。
 
 ## scripts/smoke-ai-circuit.js — AI chain + circuit breaker
 
