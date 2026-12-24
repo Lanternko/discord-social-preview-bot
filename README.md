@@ -52,7 +52,7 @@
 | `/memory off`、`on`、`status` | 清除並持續停用、重新開啟、查看設定（各伺服器獨立） |
 | `/memory event text:週六兩點在車站集合` | 記下目前頻道或討論串的共同事件，其他成員也能查詢 |
 | `/memory search query:集合` | 私下搜尋自己的個人問答。可指定來源頻道，選 `events:true` 改查該處的共同事件 |
-| `/memory show\|guild\|forget-me` | 查看西寶對你、對這個群的記憶；`forget-me` 刪除你在該伺服器的記憶、對話紀錄與活躍度統計 |
+| `/memory show\|guild\|forget-me` | 查看西寶對你、對這個群的記憶；`forget-me` 刪除你在該伺服器的記憶、對話紀錄、活躍度統計與重複貼文紀錄 |
 | `/servers` | bot 加入了幾個伺服器 |
 
 **伺服器設定**（任何人都能查看，更改需「管理伺服器」）
@@ -62,6 +62,7 @@
 | `/ai-tier` | AI 方案 |
 | `/ai-key set\|status\|remove` | 本伺服器的 DeepSeek 金鑰 |
 | `/ai-chat` | 開關「回覆／@everyone 叫出西寶」 |
+| `/repost-police` | 海巡警察：提醒 7 天內重複貼的貼文（預設關閉） |
 | `/language` | 西寶的回覆語言 |
 | `/schedule add\|list\|remove` | 每日排程（床邊故事 / 早安問候 / 今日回顧） |
 | `/memory forget-user` | 刪除指定使用者的記憶（需管理員） |

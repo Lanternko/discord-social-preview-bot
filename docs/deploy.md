@@ -80,6 +80,7 @@ grep 'chain exhausted' bot.log   # AI chain drained for every mention
 The privacy policy states these numbers; the code that keeps them true is [src/data-retention.js](../src/data-retention.js) (daily sweep, also runs at startup) and [src/data-erasure.js](../src/data-erasure.js). Grep `[retention]`.
 
 - **Turn log** (`data/ai-turn-log.json`): turns older than `AI_TURN_LOG_RETENTION_DAYS` (90) are pruned.
+- **Repost records** (`data/repost-police.json`): sightings older than 7 days (`REPOST_WINDOW_MS`) are pruned; `/repost-police` off deletes the guild's records at once.
 - **Guilds the bot left**: `guildDelete` only records the time in `data/guild-departures.json`; the sweep erases that guild's data `GUILD_DATA_RETENTION_DAYS` (30) later, after re-checking the bot is still not a member. Rejoining cancels it. Guilds that left while the bot was down are picked up by comparing the stores against the guild list at sweep time — **so the first sweep after this ships starts the 30-day clock for every guild the bot has ever left.**
 - **`.bak` files** are overwritten with the post-erasure state whenever something is erased.
 - **`bot.log`**: rotated by logrotate, 14 days kept. Config: [scripts/bot-logrotate.conf](../scripts/bot-logrotate.conf). It is a user crontab line, **not installed by the repo** — add it once per host:

@@ -54,6 +54,16 @@ const TEXT = {
     en: "Couldn't load a preview right now — click the title to open the original post.",
   },
 
+  // ── 海巡警察 (repost-police.js) ───────────────────────────────────
+  // `when` is a Discord <t:…:R> stamp: each reader sees "3 天前" in their
+  // own client language.
+  "repost.ticket": {
+    "zh-TW": ({ name, when, link }) => `🚨 海巡警察！這篇 @${name} ${when} 就貼過了 → ${link}`,
+    "zh-CN": ({ name, when, link }) => `🚨 海巡警察！这篇 @${name} ${when} 就发过了 → ${link}`,
+    ja: ({ name, when, link }) => `🚨 巡回警察だよ！この投稿は @${name} が ${when} に貼ってたよ → ${link}`,
+    en: ({ name, when, link }) => `🚨 Repost police! @${name} already posted this ${when} → ${link}`,
+  },
+
   // ── Instagram ────────────────────────────────────────────────────
   "instagram.post": {
     "zh-TW": "Instagram 貼文",

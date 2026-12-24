@@ -8,6 +8,7 @@ const {
   setGuildAiChatMode,
   isValidAiChatMode,
 } = require("./ai-chat-store");
+const { isRepostPoliceOn, setRepostPolice } = require("./repost-store");
 const {
   LANGUAGES,
   VALID_LANGUAGES,
@@ -129,6 +130,23 @@ const AI_CHAT_COMMAND = {
   ],
 };
 
+const REPOST_POLICE_COMMAND = {
+  name: "repost-police",
+  description: "查看或切換海巡警察：抓 7 天內重複貼的貼文（切換需管理伺服器權限）",
+  options: [
+    {
+      name: "mode",
+      description: "開啟或關閉（不填則顯示目前設定）",
+      type: 3, // STRING
+      required: false,
+      choices: [
+        { name: "開啟", value: "on" },
+        { name: "關閉（並刪除已記下的連結）", value: "off" },
+      ],
+    },
+  ],
+};
+
 const SCHEDULE_COMMAND = {
   name: "schedule",
   description: "管理西寶的定時任務（新增 / 列出 / 刪除）",
@@ -197,7 +215,7 @@ const MEMORY_COMMAND = {
     },
     {
       name: "forget-me",
-      description: "刪除西寶對你的記憶、對話紀錄與活躍度統計",
+      description: "刪除西寶對你的記憶、對話紀錄、活躍度統計與重複貼文紀錄",
       type: 1, // SUB_COMMAND
     },
     {
@@ -309,6 +327,7 @@ async function ensureApplicationCommands(client) {
     TIER_COMMAND,
     LANGUAGE_COMMAND,
     AI_CHAT_COMMAND,
+    REPOST_POLICE_COMMAND,
     SCHEDULE_COMMAND,
     MEMORY_COMMAND,
     AI_KEY_COMMAND,
@@ -366,6 +385,7 @@ function buildHelpMessage() {
     "- `/ai-tier`：AI 方案",
     "- `/ai-key status`、`set`、`remove`：DeepSeek 金鑰",
     "- `/ai-chat`：關閉後只有直接 `@西寶` 才會回（回覆我的訊息、@everyone 不算）",
+    "- `/repost-police`：海巡警察，抓 7 天內重複貼的貼文（預設關閉）",
     "- `/language`：回覆語言（繁體／简体／日本語／English）",
     "- `/schedule add`、`list`、`remove`：每日定時任務",
     "- `/memory forget-user`：刪除指定使用者的記憶",
@@ -652,6 +672,39 @@ async function handleAiChatCommand(interaction) {
   }
 }
 
+// ── /repost-police handler ────────────────────────────────────────────
+async function handleRepostPoliceCommand(interaction) {
+  const reply = (content) => interaction.reply({ content, flags: MessageFlags.Ephemeral });
+  if (!interaction.inGuild()) return reply("這個指令只能在伺服器裡使用。");
+
+  const { guildId } = interaction;
+  const mode = interaction.options.getString("mode");
+  if (!mode) {
+    return reply([
+      `**海巡警察：${isRepostPoliceOn(guildId) ? "開啟" : "關閉"}**`,
+      "",
+      "開啟後，有人貼了別人 7 天內貼過的同一篇貼文，西寶會回一行提醒並附上原訊息，不會 ping 人，預覽照常。",
+      "為了比對，會記下貼文代號、誰貼的、哪則訊息和時間，最多保留 7 天；關閉時立即刪除。",
+      "所有成員都能查看；切換需要「管理伺服器」權限。",
+    ].join("\n"));
+  }
+  if (mode !== "on" && mode !== "off") return reply(`未知的模式：${mode}`);
+  if (!interaction.member?.permissions?.has?.(PermissionsBitField.Flags.ManageGuild)) {
+    return reply("需要「管理伺服器」權限才能切換海巡警察。");
+  }
+
+  try {
+    setRepostPolice(guildId, mode === "on");
+  } catch (err) {
+    console.warn(`[repost] setRepostPolice failed: ${err.message}`);
+    return reply("切換失敗，請稍後再試。");
+  }
+  console.log(`[repost] guild=${guildId} set mode=${mode} by user=${interaction.user.id}`);
+  return reply(mode === "on"
+    ? "🚨 海巡警察開始巡邏。從現在起貼的連結才會列入比對。"
+    : "海巡警察收工，已記下的連結都刪掉了。");
+}
+
 // ── Time parsing ──────────────────────────────────────────────────────
 function parseTime(str) {
   const m = str.trim().match(/^(\d{1,2}):(\d{2})$/);
@@ -909,7 +962,7 @@ async function handleMemoryCommand(interaction) {
     if (erased.any) {
       console.log(`[memory] user=${interaction.user.id} guild=${guildId} self-deleted ${describeErasure(erased)}`);
       await interaction.reply({
-        content: "已刪除西寶在這個伺服器對你的記憶、對話紀錄與活躍度統計。",
+        content: "已刪除西寶在這個伺服器對你的記憶、對話紀錄、活躍度統計與重複貼文紀錄。",
         flags: MessageFlags.Ephemeral,
       });
     } else {
@@ -942,7 +995,7 @@ async function handleMemoryCommand(interaction) {
     if (erased.any) {
       console.log(`[memory] user=${target.id} guild=${guildId} deleted by admin=${interaction.user.id} ${describeErasure(erased)}`);
       await interaction.reply({
-        content: `已刪除西寶在這個伺服器對 **${target.username}** 的記憶、對話紀錄與活躍度統計。`,
+        content: `已刪除西寶在這個伺服器對 **${target.username}** 的記憶、對話紀錄、活躍度統計與重複貼文紀錄。`,
         flags: MessageFlags.Ephemeral,
       });
     } else {
@@ -1197,6 +1250,11 @@ async function handleInteraction(interaction, client) {
     return;
   }
 
+  if (interaction.commandName === REPOST_POLICE_COMMAND.name) {
+    await handleRepostPoliceCommand(interaction);
+    return;
+  }
+
   if (interaction.commandName === SCHEDULE_COMMAND.name) {
     await handleScheduleCommand(interaction, client);
     return;
@@ -1223,6 +1281,7 @@ module.exports = {
   TIER_COMMAND,
   LANGUAGE_COMMAND,
   AI_CHAT_COMMAND,
+  REPOST_POLICE_COMMAND,
   SCHEDULE_COMMAND,
   MEMORY_COMMAND,
   AI_KEY_COMMAND,
@@ -1233,6 +1292,7 @@ module.exports = {
   buildHelpMessage,
   handleTierCommand,
   handleLanguageCommand,
+  handleRepostPoliceCommand,
   handleScheduleCommand,
   handleMemoryCommand,
   handleAiKeyCommand,
