@@ -29,7 +29,7 @@ const {
   checkAndHandleEmptyEmbeds,
 } = require("./discord-io");
 const { shouldHandleMention, handleMention } = require("./mention");
-const { policeReposts } = require("./repost-police");
+const { policeReposts, reconcileThreadsShares } = require("./repost-police");
 const { handleReactionDelete } = require("./reaction-delete");
 const { sendGuildWelcome } = require("./guild-welcome");
 const { loadStickerLibrary } = require("./stickers");
@@ -120,6 +120,7 @@ client.once("clientReady", async () => {
   startScheduler(client);
   startPresenceRefresh(client);
   startRetentionSweep(client);
+  reconcileThreadsShares(client).catch(err => console.warn("[repost] history:", err.message));
   require("./repost-backfill").backfillRequested(client).catch(err => console.warn("[repost-history]", err.message));
 });
 

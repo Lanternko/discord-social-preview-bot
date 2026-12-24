@@ -87,6 +87,25 @@ function recordSightings(guildId, keys, { messageId, channelId, userId, at }) {
   save();
 }
 
+// Re-read after network I/O so deleted records cannot be restored.
+function pendingThreadsShares(guildId) {
+  return Object.keys(load()[guildId] || {}).filter(k => /^short:threads\/share\/[A-Za-z0-9_-]{1,128}$/.test(k));
+}
+
+function mergeThreadsShare(guildId, from, to) {
+  const posts = load()[guildId];
+  if (!from || !posts?.[from] || !from.startsWith("short:threads/share/") || !to?.startsWith("threads:")) return false;
+  const combined = [...(posts[to] || []), ...posts[from]];
+  const rows = [...new Map(combined.map(s => [s.m, s])).values()]
+    .filter(s => !isExpired(s, Date.now())).sort((a, b) => a.t - b.t);
+  if (rows.length > MAX_SIGHTINGS_PER_POST) rows.splice(1, rows.length - MAX_SIGHTINGS_PER_POST);
+  if (rows.length) posts[to] = rows;
+  else delete posts[to];
+  delete posts[from];
+  save();
+  return true;
+}
+
 function forgetMessage(guildId, messageId) {
   const removed = removeWhere(guildId, (s) => s.m === messageId);
   if (removed > 0) save();
@@ -131,6 +150,8 @@ module.exports = {
   setRepostPolice,
   findSightings,
   recordSightings,
+  pendingThreadsShares,
+  mergeThreadsShare,
   forgetMessage,
   deleteUserSightings,
   pruneExpiredSightings,

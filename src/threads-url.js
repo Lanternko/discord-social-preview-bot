@@ -201,6 +201,71 @@ async function resolveThreadsUrl(rawUrl, options = {}) {
   }
 }
 
+// Repost identity only. Never render viewer HTML or follow a viewer redirect.
+async function viewerPost(shareUrl, host) {
+  const path = new URL(shareUrl).pathname.replace(/\/$/, "");
+  const response = await fetch("https://" + host + path, {
+    redirect: "manual",
+    signal: AbortSignal.timeout(RESOLVE_TIMEOUT_MS),
+    headers: { "user-agent": "discord-social-preview-bot/threads-url-resolver" },
+  });
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  try {
+    if (response.status !== 200 || !/^text\/html\b/i.test(response.headers.get("content-type"))) return null;
+    let head = "";
+    while (head.length < 65536) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      head += Buffer.from(value.subarray(0, 65536 - head.length)).toString("latin1");
+      const match = head.split(/<\/head\s*>/i, 1)[0].match(
+        /<link\s+rel=["']canonical["']\s+href=["'](https:\/\/[^"'<>\s]+)["']\s*\/?>/i,
+      );
+      if (match) return canonicalizeThreadsPostUrl(match[1]);
+      if (/<\/head\s*>/i.test(head)) break;
+    }
+    return null;
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
+async function resolveRepostUrl(rawUrl) {
+  const parsed = parseSafeThreadsUrl(rawUrl);
+  const share = parsed && exactThreadsShareUrl(parsed.origin + parsed.pathname);
+  if (!share) return resolveThreadsUrl(rawUrl);
+  const cacheKey = "repost:" + share;
+  const cached = getCached(cacheKey);
+  if (cached !== undefined) return cached || share;
+  const direct = await resolveThreadsUrl(share);
+  if (direct !== share) return direct;
+  if (inflightResolves.has(cacheKey)) return (await inflightResolves.get(cacheKey)) || share;
+  const pending = (async () => {
+    await acquireResolveSlot();
+    try {
+      for (const host of require("./config").THREADS_VIEWER_HOSTS) {
+        try {
+          const post = await viewerPost(share, host);
+          if (post) return post;
+        } catch {
+          // Timeout or unavailable viewer. Try the next configured host.
+        }
+      }
+      return null;
+    } finally {
+      releaseResolveSlot();
+    }
+  })();
+  inflightResolves.set(cacheKey, pending);
+  try {
+    const result = await pending;
+    setCached(cacheKey, result);
+    return result || share;
+  } finally {
+    inflightResolves.delete(cacheKey);
+  }
+}
+
 function resetThreadsUrlResolverForTests() {
   if (activeResolves !== 0 || inflightResolves.size !== 0) {
     throw new Error("cannot reset Threads URL resolver while requests are active");
@@ -234,7 +299,9 @@ function getThreadsUrlResolverStats() {
   };
 }
 
+
 module.exports = {
+  resolveRepostUrl,
   THREADS_ORIGIN_HOSTS,
   SHARE_PATH_PATTERN,
   POST_PATH_PATTERN,
