@@ -134,9 +134,9 @@ async function testTickets() {
     `🚨 海巡警察！這篇 @名\\_a <t:${Math.floor(first.createdTimestamp / 1000)}:R> 就貼過了 → ${first.url}`,
   );
   assert.deepEqual(g.sent[0].allowedMentions, { parse: [], repliedUser: false });
-  assert.equal(await policeReposts(post(g, "a", "pub"), [URL_A]), false, "own post again");
+  assert.equal(await policeReposts(post(g, "a", "pub"), [URL_A]), true, "own post again");
   await runWithLanguage("en", () => policeReposts(post(g, "c", "pub"), [URL_A]));
-  assert.match(g.sent[1].content, /^🚨 Repost police!/);
+  assert.match(g.sent[2].content, /^🚨 Repost police!/);
   assert.equal(await policeReposts(post(freshGuild(), "b", "pub"), [URL_A]), false, "other guild");
 
   g = freshGuild();

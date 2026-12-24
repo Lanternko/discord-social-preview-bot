@@ -1,5 +1,5 @@
-// 海巡警察：同一伺服器 7 天內貼過的貼文又被別人貼，回一張固定台詞的罰單。
-// 預設關閉（/repost-police）。不呼叫 AI、不 ping 人，也不影響預覽。
+// 海巡警察：同一伺服器 7 天內貼過的貼文再次出現，回一張固定台詞的罰單。
+// 預設開啟（/repost-police）。不呼叫 AI、不 ping 人，也不影響預覽。
 
 const { PermissionsBitField: { Flags }, ChannelType } = require("discord.js");
 const memoryPrefs = require("./memory-preferences");
@@ -142,7 +142,7 @@ async function fetchOriginal(guild, sighting) {
   }
 }
 
-// The oldest sighting still standing decides: the poster's own → no ticket.
+// Cite the oldest visible original, including the same author.
 async function findCitable(message, sightings) {
   let member = null;
   for (const sighting of sightings) {
@@ -152,7 +152,6 @@ async function findCitable(message, sightings) {
       continue;
     }
     if (!original) continue;
-    if (sighting.u === message.author.id) return null;
     member ??= message.member ??
       await message.guild.members.fetch(message.author.id).catch(() => null);
     if (canCite(original.channel, message, member)) return { ...original, sighting };
