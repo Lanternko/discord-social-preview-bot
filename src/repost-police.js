@@ -1,5 +1,5 @@
 // 海巡警察：同一伺服器 7 天內貼過的貼文再次出現，回一張固定台詞的罰單。
-// 預設開啟（/repost-police）。不呼叫 AI、不 ping 人，也不影響預覽。
+// 預設開啟（/repost-police）。不呼叫 AI、不 ping 人，開罰後不發預覽。
 
 const { PermissionsBitField: { Flags }, ChannelType } = require("discord.js");
 const memoryPrefs = require("./memory-preferences");
@@ -90,7 +90,7 @@ function postKeyOf(rawUrl) {
   return null;
 }
 
-async function resolvePostKey(url, resolveThreads) {
+async function resolvePostKey(url, resolveThreads = resolveThreadsUrl) {
   return postKeyOf(isThreadsUrl(url) ? await resolveThreads(url) : url);
 }
 
@@ -223,4 +223,4 @@ function alreadyHandled(messageId) {
   return false;
 }
 
-module.exports = { postKeyOf, canCite, policeReposts };
+module.exports = { resolvePostKey, postKeyOf, canCite, policeReposts };

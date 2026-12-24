@@ -80,6 +80,7 @@ function recordSightings(guildId, keys, { messageId, channelId, userId, at }) {
     const sightings = (posts[key] ??= []);
     if (sightings.some((s) => s.m === messageId)) continue;
     sightings.push({ m: messageId, c: channelId, u: userId, t: at });
+    sightings.sort((a, b) => a.t - b.t);
     // Keep the original poster on file; give up the second-oldest instead.
     if (sightings.length > MAX_SIGHTINGS_PER_POST) sightings.splice(1, 1);
   }
