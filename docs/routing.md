@@ -154,7 +154,7 @@ Users can suppress the bot by including `nopreview`, `previewignore`, or `fxigno
 [src/repost-police.js](../src/repost-police.js)，`/repost-police` 開關，預設開啟。`index.js` 在預覽去重之前呼叫，與預覽各跑各的，失敗只記 `[repost]`。
 
 - **比對**：`postKeyOf` 取各平台的貼文 ID，忽略網域寫法、作者名與追蹤參數。Threads 分享連結先用 `resolveThreadsUrl` 還原，其他平台的短網址不展開，只認同一條短網址。個人頁、首頁回傳 `null`，不比對。
-- **開罰**：7 天內最早且仍存在的那則決定結果。是本人貼的就不罰；確定已刪除的移出紀錄再看下一則；查不到狀態的跳過。
+- **開罰**：7 天內最早且仍存在的那則決定結果。本人重貼也開罰。確定已刪除的移出紀錄再看下一則；查不到狀態的跳過。
 - **隱私**：罰單整個頻道都看得到，所以 `canCite` 除了貼文者，也要求能看本頻道的身分組都看得到原頻道，無法確定就不提。
 - **資料**：[src/repost-store.js](../src/repost-store.js) 存貼文代號與 ID，不存內文或名字。`/memory off` 的成員只比對、不記錄。
 - 含忽略標記或 @西寶 的訊息不走預覽流程，也不列入比對。
