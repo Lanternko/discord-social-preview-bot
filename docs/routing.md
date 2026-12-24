@@ -151,7 +151,7 @@ Users can suppress the bot by including `nopreview`, `previewignore`, or `fxigno
 
 ## 海巡警察（重複貼文）
 
-[src/repost-police.js](../src/repost-police.js)，`/repost-police` 開關，預設關閉。`index.js` 在預覽去重之前呼叫，與預覽各跑各的，失敗只記 `[repost]`。
+[src/repost-police.js](../src/repost-police.js)，`/repost-police` 開關，預設開啟。`index.js` 在預覽去重之前呼叫，與預覽各跑各的，失敗只記 `[repost]`。
 
 - **比對**：`postKeyOf` 取各平台的貼文 ID，忽略網域寫法、作者名與追蹤參數。Threads 分享連結先用 `resolveThreadsUrl` 還原，其他平台的短網址不展開，只認同一條短網址。個人頁、首頁回傳 `null`，不比對。
 - **開罰**：7 天內最早且仍存在的那則決定結果。是本人貼的就不罰；確定已刪除的移出紀錄再看下一則；查不到狀態的跳過。

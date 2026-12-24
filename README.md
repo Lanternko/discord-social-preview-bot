@@ -62,7 +62,7 @@
 | `/ai-tier` | AI 方案 |
 | `/ai-key set\|status\|remove` | 本伺服器的 DeepSeek 金鑰 |
 | `/ai-chat` | 開關「回覆／@everyone 叫出西寶」 |
-| `/repost-police` | 海巡警察：提醒 7 天內重複貼的貼文（預設關閉） |
+| `/repost-police` | 海巡警察：提醒 7 天內重複貼的貼文（預設開啟） |
 | `/language` | 西寶的回覆語言 |
 | `/schedule add\|list\|remove` | 每日排程（床邊故事 / 早安問候 / 今日回顧） |
 | `/memory forget-user` | 刪除指定使用者的記憶（需管理員） |

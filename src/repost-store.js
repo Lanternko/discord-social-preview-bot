@@ -1,10 +1,6 @@
-// 海巡警察的設定與紀錄：哪些伺服器有開，以及 7 天內誰貼過哪篇貼文。
-// data/repost-police.json: { [guildId]: { [postKey]: [{ m, c, u, t }] } }
+// 海巡預設開啟。false 表示管理員已關閉，物件保存最近七天的貼文紀錄。
+// data/repost-police.json: { [guildId]: false | { [postKey]: [{ m, c, u, t }] } }
 //   m = 訊息 ID、c = 頻道 ID、u = 貼文者 ID、t = 貼出時間 (ms)
-//
-// A guild key exists only while the feature is on, so turning it off (or
-// erasing the guild) drops its records in the same write. Only ids and the
-// post key are kept — never message text or display names.
 
 const fs = require("node:fs");
 const path = require("node:path");
@@ -24,7 +20,7 @@ function load() {
     cache = parsed && typeof parsed === "object" ? parsed : {};
   } catch (err) {
     if (err.code !== "ENOENT") {
-      console.warn(`[repost] failed to read ${STORE_PATH}: ${err.message}`);
+      throw err;
     }
     cache = {};
   }
@@ -39,14 +35,14 @@ function save() {
 }
 
 function isRepostPoliceOn(guildId) {
-  return Boolean(guildId) && Object.hasOwn(load(), guildId);
+  return Boolean(guildId) && load()[guildId] !== false;
 }
 
 function setRepostPolice(guildId, on) {
   if (!guildId) throw new Error("guildId required");
   if (isRepostPoliceOn(guildId) === on) return;
   if (on) load()[guildId] = {};
-  else delete load()[guildId];
+  else load()[guildId] = false;
   save();
 }
 
@@ -77,8 +73,8 @@ function findSightings(guildId, key, { messageId, at }) {
 }
 
 function recordSightings(guildId, keys, { messageId, channelId, userId, at }) {
-  const posts = load()[guildId];
-  if (!posts) return;
+  if (!isRepostPoliceOn(guildId)) return;
+  const posts = (load()[guildId] ??= {});
   removeWhere(guildId, (s) => isExpired(s, at));
   for (const key of keys) {
     const sightings = (posts[key] ??= []);
@@ -112,8 +108,9 @@ function pruneExpiredSightings(now = Date.now()) {
 }
 
 function deleteGuildReposts(guildId) {
-  if (!isRepostPoliceOn(guildId)) return false;
-  setRepostPolice(guildId, false);
+  if (!Object.hasOwn(load(), guildId)) return false;
+  delete load()[guildId];
+  save();
   return true;
 }
 

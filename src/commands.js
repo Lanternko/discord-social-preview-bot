@@ -385,7 +385,7 @@ function buildHelpMessage() {
     "- `/ai-tier`：AI 方案",
     "- `/ai-key status`、`set`、`remove`：DeepSeek 金鑰",
     "- `/ai-chat`：關閉後只有直接 `@西寶` 才會回（回覆我的訊息、@everyone 不算）",
-    "- `/repost-police`：海巡警察，抓 7 天內重複貼的貼文（預設關閉）",
+    "- `/repost-police`：海巡警察，抓 7 天內重複貼的貼文（預設開啟）",
     "- `/language`：回覆語言（繁體／简体／日本語／English）",
     "- `/schedule add`、`list`、`remove`：每日定時任務",
     "- `/memory forget-user`：刪除指定使用者的記憶",
