@@ -70,7 +70,7 @@ To generate replies, translations, image descriptions and memory notes, the bot 
 
 Requests contain message text, display names, and the stored memory notes relevant to the conversation. They do not contain Discord account email addresses or tokens. Each provider handles the data under its own terms and privacy policy.
 
-To build link previews, the bot requests the linked page or its metadata from the original site or from a public preview service (for example fxtwitter, vxtwitter, fixembed, vxbilibili, phixiv). These requests contain the link only, not information about who posted it.
+To build link previews and identify reposts, the bot requests the linked page or its metadata from the original site or from a public preview service (for example fxtwitter, vxtwitter, fixembed, fzthreads, fixthreads.seria.moe, vxbilibili, phixiv). These requests contain the link only, not information about who posted it.
 
 Speech for `/voice` is generated on the developer's own server and is not sent to a third party.
 
@@ -173,7 +173,7 @@ This policy may be updated when the bot's features change. The date at the top s
 
 請求內容包含訊息文字、顯示名稱，以及與該對話相關的記憶紀錄；不包含 Discord 帳號的電子郵件或 token。各供應商依其自身的條款與隱私權政策處理資料。
 
-為了製作連結預覽，西寶會向原站或公開的預覽服務（例如 fxtwitter、vxtwitter、fixembed、vxbilibili、phixiv）請求該頁面或其中繼資料。這些請求只包含連結，不包含貼文者的資訊。
+為了製作連結預覽及辨識重複貼文，西寶會向原站或公開的預覽服務（例如 fxtwitter、vxtwitter、fixembed、fzthreads、fixthreads.seria.moe、vxbilibili、phixiv）請求該頁面或其中繼資料。這些請求只包含連結，不包含貼文者的資訊。
 
 `/voice` 的語音在開發者自己的伺服器上產生，不會送到第三方。
 

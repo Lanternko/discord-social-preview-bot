@@ -40,7 +40,7 @@ Local fallback 卡一律從 canonical `/@user/post/` 取作者（author 欄＋�
 
 **Login-wall guard** (`isThreadsLoginWall` in [src/probe.js](../src/probe.js)): Threads serves a logged-out `Threads • Log in` interstitial for sensitive / flagged posts even to a working probe. `fetchThreadsMetadata` detects it and throws. Discord 的 viewer unfurl 也會再驗證內容：空 embed、`Threads • Log in`、`Join Threads…` 與只有 `Thread` / `Threads` 的泛用卡片都視為失敗並嘗試下一個 viewer；第一個含實質文字或媒體的 embed 才停止。
 
-Viewer 由 `THREADS_VIEWER_HOSTS` 設定，格式為最多三個逗號分隔的純 DNS hostname；預設順序 `fzthreads.com,fixthreads.seria.moe`。URL、path、port、IP、`localhost` 或超過三個值會在啟動時直接報錯。舊的 `FIXER_THREADS` / `FIXER_THREADS_SECONDARY` 仍作為相容設定。Threads 不帶 `recoverUrls`，因此 bot process 不會抓取第三方 viewer HTML；所有 viewer 都失敗時改用已建好的 canonical local embed。
+Viewer 由 `THREADS_VIEWER_HOSTS` 設定，格式為最多三個逗號分隔的純 DNS hostname；預設順序 `fzthreads.com,fixthreads.seria.moe`。URL、path、port、IP、`localhost` 或超過三個值會在啟動時直接報錯。舊的 `FIXER_THREADS` / `FIXER_THREADS_SECONDARY` 仍作為相容設定。Threads 不帶 `recoverUrls`，預覽流程不抓取第三方 viewer HTML；所有 viewer 都失敗時改用已建好的 canonical local embed。
 
 **Video attachment** ([src/video.js](../src/video.js)): a bot-built embed can't hold a playable video, so video / MIXED payloads carry `videoAttachment` (a direct mp4 URL). `sendPreviews` → `resolveOutgoing` downloads + re-uploads it as a Discord file (which DOES render an inline player). On any miss — disabled, guild not in `VIDEO_ATTACHMENT_GUILD_IDS`, over the guild's upload cap, at `VIDEO_ATTACHMENT_MAX_CONCURRENT`, or a fetch failure — it returns null and the payload keeps its existing behaviour (carousel for MIXED, fixer chain for video-only). A HEAD size pre-check + concurrency cap + per-fetch timeout keep a flood of video links from overwhelming the host. Env knobs in [env.md](env.md); pure gating asserted by `scripts/smoke.js`.
 
@@ -153,7 +153,7 @@ Users can suppress the bot by including `nopreview`, `previewignore`, or `fxigno
 
 [src/repost-police.js](../src/repost-police.js)，`/repost-police` 開關，預設開啟。`index.js` 在預覽去重之前呼叫，送出罰單後略過整則訊息的預覽並嘗試隱藏原生嵌入，失敗只記 `[repost]`。
 
-- **比對**：`postKeyOf` 取各平台的貼文 ID，忽略網域寫法、作者名與追蹤參數。Threads 分享連結先用 `resolveThreadsUrl` 還原，其他平台的短網址不展開，只認同一條短網址。個人頁、首頁回傳 `null`，不比對。
+- **比對**：`postKeyOf` 取各平台的貼文 ID，忽略網域寫法、作者名與追蹤參數。Threads 分享連結先由官方轉址還原。若失敗，海巡依序向已設定的 viewer 查詢短網址，只讀前 64 KiB 的 canonical 標籤，驗證官方網域及貼文路徑，不跟隨轉址。啟動時會重新解析七天內未展開的短網址，按伺服器合併紀錄。其他平台的短網址不展開，只認同一條短網址。個人頁、首頁回傳 `null`，不比對。
 - **開罰**：7 天內最早且仍存在的那則決定結果。本人重貼也開罰。確定已刪除的移出紀錄再看下一則；查不到狀態的跳過。
 - **隱私**：罰單整個頻道都看得到，所以 `canCite` 除了貼文者，也要求能看本頻道的身分組都看得到原頻道，無法確定就不提。
 - **資料**：[src/repost-store.js](../src/repost-store.js) 存貼文代號與 ID，不存內文或名字。`/memory off` 的成員只比對、不記錄。

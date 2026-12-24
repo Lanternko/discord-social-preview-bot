@@ -4,7 +4,7 @@
 const { PermissionsBitField: { Flags }, ChannelType } = require("discord.js");
 const memoryPrefs = require("./memory-preferences");
 const store = require("./repost-store");
-const { resolveThreadsUrl } = require("./threads-url");
+const { resolveRepostUrl } = require("./threads-url");
 const {
   isThreadsUrl,
   isInstagramUrl,
@@ -90,8 +90,22 @@ function postKeyOf(rawUrl) {
   return null;
 }
 
-async function resolvePostKey(url, resolveThreads = resolveThreadsUrl) {
+async function resolvePostKey(url, resolveThreads = resolveRepostUrl) {
   return postKeyOf(isThreadsUrl(url) ? await resolveThreads(url) : url);
+}
+
+async function reconcileThreadsShares(client) {
+  let merged = 0, pending = 0;
+  for (const guildId of store.listGuildIds()) {
+    if (!client.guilds.cache.has(guildId)) continue;
+    for (const key of store.pendingThreadsShares(guildId)) {
+      const url = "https://www.threads.com" + key.slice("short:threads".length);
+      const resolved = await resolvePostKey(url);
+      if (store.mergeThreadsShare(guildId, key, resolved)) merged++;
+      else pending++;
+    }
+  }
+  console.log(`[repost] Threads history merged=${merged} unresolved=${pending}`);
 }
 
 // A thread is read by whoever can read its parent; its overwrites live there.
@@ -170,7 +184,7 @@ async function originalPosterName(guild, original) {
 
 // Records the message's posts and tickets it when one is a repost. Never
 // throws. Returns true when a ticket went out.
-async function policeReposts(message, urls, { resolveThreads = resolveThreadsUrl } = {}) {
+async function policeReposts(message, urls, { resolveThreads = resolveRepostUrl } = {}) {
   const { guildId } = message;
   try {
     if (!store.isRepostPoliceOn(guildId)) return false;
@@ -179,6 +193,11 @@ async function policeReposts(message, urls, { resolveThreads = resolveThreadsUrl
     // Re-check: an admin may have turned it off while a share link resolved.
     if (keys.length === 0 || !store.isRepostPoliceOn(guildId)) return false;
 
+    resolved.forEach((key, i) => {
+      if (key?.startsWith("threads:") && isThreadsUrl(urls[i])) {
+        store.mergeThreadsShare(guildId, postKeyOf(urls[i]), key);
+      }
+    });
     const at = message.createdTimestamp;
     // Discord can deliver one message twice; the second must not ticket again.
     if (alreadyHandled(message.id)) return false;
@@ -223,4 +242,4 @@ function alreadyHandled(messageId) {
   return false;
 }
 
-module.exports = { resolvePostKey, postKeyOf, canCite, policeReposts };
+module.exports = { reconcileThreadsShares, resolvePostKey, postKeyOf, canCite, policeReposts };
