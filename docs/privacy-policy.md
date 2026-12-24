@@ -24,7 +24,7 @@ The bot uses Discord's Message Content intent, so it receives the content of mes
 | Purpose | What is read | Kept on disk? |
 |---|---|---|
 | Detect supported links | Message text, checked for URLs | No. Only the URL is processed; a 60-second in-memory record prevents duplicate replies. |
-| Spot reposts (only where an administrator turned on `/repost-police`; off by default) | Supported links in messages, who posted them and when | Yes, see section 3. The message text is not kept. |
+| Spot reposts (on by default, administrators can disable it with `/repost-police`) | Supported links in messages, who posted them and when | Yes, see section 3. The message text is not kept. |
 | Answer a mention, reply or command | The message, attached images, and the message being replied to | Yes, see section 3. |
 | Give the reply context (Standard and Detailed plans only) | About the last 15 messages in the channel | Short excerpts may be held until summarised, see section 3. |
 | Learn nicknames members use for each other | Messages in servers where the bot already holds memory, kept in an in-memory buffer of at most 80 messages per channel | The raw messages are never written to disk. Only a confirmed nickname is saved. |
@@ -127,7 +127,7 @@ This policy may be updated when the bot's features change. The date at the top s
 | 用途 | 讀取內容 | 是否存到硬碟 |
 |---|---|---|
 | 偵測支援的連結 | 訊息文字（只檢查網址） | 否。只處理網址；另有 60 秒的記憶體紀錄避免重複回覆。 |
-| 抓重複貼文（僅限管理員用 `/repost-police` 開啟的伺服器，預設關閉） | 訊息裡支援的連結、貼文者與時間 | 是，見第 3 節；不保存訊息文字。 |
+| 抓重複貼文（管理員可用 `/repost-police` 關閉，預設開啟） | 訊息裡支援的連結、貼文者與時間 | 是，見第 3 節；不保存訊息文字。 |
 | 回應 @、回覆或指令 | 該則訊息、附圖、被回覆的那則訊息 | 是，見第 3 節。 |
 | 提供回覆的前文（僅標準、精細方案） | 頻道最近約 15 則訊息 | 短片段可能暫存到整理成摘要為止，見第 3 節。 |
 | 學習群友之間的暱稱 | 西寶已有記憶的伺服器裡的訊息，只放在記憶體緩衝區（每頻道最多 80 則） | 原始訊息不寫入硬碟，只儲存確認過的暱稱。 |

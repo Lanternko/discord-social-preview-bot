@@ -116,10 +116,10 @@ function freshGuild() {
 }
 
 async function testTickets() {
-  let g = makeGuild("repost-off");
+  let g = makeGuild("repost-default");
   await policeReposts(post(g, "a", "pub", HOUR), [URL_A]);
-  assert.equal(await policeReposts(post(g, "b", "pub"), [URL_A]), false, "off by default");
-  assert.ok(!store.listGuildIds().includes(g.id), "nothing stored while off");
+  assert.equal(await policeReposts(post(g, "b", "pub"), [URL_A]), true, "on by default");
+  assert.ok(store.listGuildIds().includes(g.id), "recorded by default");
 
   g = freshGuild();
   const first = post(g, "a", "pub", 3 * 24 * HOUR);
@@ -252,16 +252,16 @@ async function testCommand() {
     }, {});
     return content;
   };
-  assert.match(await run(null), /海巡警察：關閉/);
-  assert.match(await run("on"), /需要「管理伺服器」/);
-  assert.equal(store.isRepostPoliceOn(guildId), false);
+  assert.match(await run(null), /海巡警察：開啟/);
+  assert.match(await run("off"), /需要「管理伺服器」/);
+  assert.equal(store.isRepostPoliceOn(guildId), true);
   await run("on", [ManageGuild]);
   store.resetCacheForTests();
   assert.equal(store.isRepostPoliceOn(guildId), true, "survives a restart");
   assert.match(await run(null), /海巡警察：開啟/);
   store.recordSightings(guildId, ["x:1"], { messageId: "m", channelId: "c", userId: "u", at: NOW });
   await run("off", [ManageGuild]);
-  assert.doesNotMatch(fs.readFileSync(store.STORE_PATH, "utf8"), /repost-cmd/, "off deletes the records");
+  assert.equal(JSON.parse(fs.readFileSync(store.STORE_PATH, "utf8"))[guildId], false, "off retains only the disabled setting");
 }
 
 async function main() {
