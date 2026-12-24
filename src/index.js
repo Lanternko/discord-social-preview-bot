@@ -120,6 +120,7 @@ client.once("clientReady", async () => {
   startScheduler(client);
   startPresenceRefresh(client);
   startRetentionSweep(client);
+  require("./repost-backfill").backfillRequested(client).catch(err => console.warn("[repost-history]", err.message));
 });
 
 // A re-identify (not a resume) starts a fresh gateway session that may come
@@ -262,25 +263,26 @@ async function onMessageCreate(message) {
   const urls = links.map(({ url }) => url);
   if (urls.length === 0) return;
 
-  // Ahead of the 60 s preview dedupe, which would hide a quick repost. Runs
-  // beside the preview and never throws.
-  policeReposts(message, urls);
-
   const processingKey = buildMessageProcessingKey(message, urls);
   if (inFlightReplies.has(processingKey)) {
     console.log(`[preview] inflight skip ${urls.join(" ")}`);
     return;
   }
 
-  if (shouldSkipRecentReply(message, urls)) {
-    console.log(`[preview] dedupe skip ${urls.join(" ")}`);
-    return;
-  }
-
   inFlightReplies.add(processingKey);
-  markRecentReplies(message, urls);
-
   try {
+    // Check before URL dedupe so even an immediate repost gets a ticket.
+    if (await policeReposts(message, urls)) {
+      markRecentReplies(message, urls);
+      await suppressOriginalEmbeds(message);
+      return;
+    }
+    if (shouldSkipRecentReply(message, urls)) {
+      console.log(`[preview] dedupe skip ${urls.join(" ")}`);
+      return;
+    }
+    markRecentReplies(message, urls);
+
     const payloads = preferSelfCards(
       await buildPreviewPayloads(links),
       canSuppressEmbeds(message),
