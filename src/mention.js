@@ -1,6 +1,7 @@
 const { pickRandom } = require("./utils");
 const { generateAIReply, isQuotaReply } = require("./ai/chain");
 const { detectSkill, buildSkillContext } = require("./ai/skills");
+const { isVideoQuestion } = require("./ai/video-context");
 const { extractSticker } = require("./ai/sticker-resolver");
 const { reactionIdentifier } = require("./ai/reaction-resolver");
 const { withTyping } = require("./typing");
@@ -128,6 +129,7 @@ async function handleMention(message, client) {
   const aiReply = await withTyping(message.channel, () => generateAIReply(message, text, {
     stickerCatalog,
     reactionSink: reactions,
+    videoQuestion: isVideoQuestion(text),
     ...(skillCtx
       ? {
           personaSuffix: skillCtx.personaSuffix,

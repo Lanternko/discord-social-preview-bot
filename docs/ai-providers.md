@@ -97,6 +97,17 @@ DeepSeek 2026-08-21 開的那個實驗性 endpoint `deepseek-v4-flash-vision-exp
 
 **timeout 另計**：`VISION_FETCH_TIMEOUT_MS`（10 s）管我們抓 Discord CDN 那段，`VISION_TIMEOUT_MS`（25 s）管送給 DeepSeek 那段——兩段網路加起來本來就不該塞進文字用的 `AI_TIMEOUT_MS`（8 s）。
 
+## 影片問答
+
+回覆一則影片訊息、@西寶 並提問（「他在講什麼」「幫我翻譯」）時，[src/ai/video-context.js](../src/ai/video-context.js) 截 8 張圖交給上面的 vision 層，語音用 Groq Whisper 轉成帶時間的文字，兩者放在同一次呼叫裡。
+
+- **什麼時候會跑**：`isVideoQuestion` 判定是提問、被回覆的訊息（往上最多 5 層）有影片、每日額度還沒用完，三個都成立才下載。單純貼連結或回「笑死」都不會用到模型。
+- **影片從哪來**：上傳的影片 → 西寶自己預覽的附件（Threads 只能走這條）→ IG、YouTube、Facebook、Bilibili、X 連結。連結只收 `toSocialVideoSource` 認得的格式。
+- **看不到就說看不到**：太長、私人、下載失敗時，把原因交給她照實說。X 和 IG `/p/` 不一定是影片，抓不到就當一般訊息回。
+- **用量**：2026-12-27 實測每次約 5.5k 輸入、125 輸出 tokens（DeepSeek flash），約 4–7 秒；同一支再問走暫存，約 2 秒。算一次聊天額度。
+- 關掉記憶的成員，他的影片不會被讀取。
+- Grep `[video-qa]`。
+
 ## Call shape
 
 - All providers use `withAbortTimeout()` for timeout + error handling.

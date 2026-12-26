@@ -19,6 +19,7 @@ npm run test:voice   # scripts/smoke-voice.js
 npm run test:skills  # scripts/smoke-skills.js
 npm run test:translation # scripts/smoke-translation.js
 npm run test:repost  # scripts/smoke-repost.js
+npm run test:video   # scripts/smoke-video.js
 ```
 
 ## scripts/smoke.js — pure functions
@@ -69,6 +70,10 @@ Branches covered:
 ## scripts/smoke-repost.js — 海巡警察
 
 `npm run test:repost`。用假的 Discord 物件驗證貼文比對、開罰條件、頻道可見範圍、重複事件、過期與刪除。改 `repost-police.js`、`repost-store.js` 或 `/repost-police` 時執行。
+
+## scripts/smoke-video.js — Reel 上傳與影片問答
+
+`npm run test:video`。假的 yt-dlp、ffmpeg 與 API，驗證網址白名單、下載快取與清理、子程序拿不到金鑰、Reel 失敗時退回 viewer、從回覆找影片、看不到時照實說，以及只有提問且額度未用完才會下載。改 `social-video.js`、`video.js` 或 `ai/video-context.js` 時執行。
 
 ## scripts/smoke-ai-circuit.js — AI chain + circuit breaker
 

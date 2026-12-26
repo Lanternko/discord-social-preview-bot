@@ -137,6 +137,10 @@ async function buildInstagramPayload(url) {
     .setDescription(t("preview.unavailable"));
   console.log(`[preview] instagram-viewer ${canonicalUrl}`);
   return {
+    // The real mp4 first; everything below is what happens when yt-dlp can't
+    // get it. An object, not a URL: it is a page address and must never be
+    // mistaken for a direct media link (spoiler-preview puts those in a gallery).
+    videoAttachment: { instagramPage: canonicalUrl },
     content: viewerUrls[0],
     fallbackContents: viewerUrls.slice(1),
     viewerValidation: "instagram",

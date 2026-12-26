@@ -20,10 +20,12 @@ const {
 } = require("./guild-departure-store");
 const { pruneExpiredSightings } = require("./repost-store");
 const { unregisterJob } = require("./scheduler");
+const { pruneVideoCache } = require("./social-video");
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const GUILD_DATA_RETENTION_MS = GUILD_DATA_RETENTION_DAYS * DAY_MS;
 const SWEEP_INTERVAL_MS = DAY_MS;
+const VIDEO_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
 
 // The guild list is only trustworthy once the gateway has delivered it. An
 // outage leaves guilds in the cache (marked unavailable), so "not in the
@@ -81,18 +83,25 @@ function runRetentionSweep(client) {
 }
 
 let sweepTimer = null;
+let videoSweepTimer = null;
 
 function startRetentionSweep(client) {
   if (sweepTimer) return;
   runRetentionSweep(client);
   sweepTimer = setInterval(() => runRetentionSweep(client), SWEEP_INTERVAL_MS);
   sweepTimer.unref?.();
+  // Temporary video copies live for hours, not days.
+  pruneVideoCache();
+  videoSweepTimer = setInterval(() => pruneVideoCache(), VIDEO_SWEEP_INTERVAL_MS);
+  videoSweepTimer.unref?.();
 }
 
 function stopRetentionSweep() {
   if (!sweepTimer) return;
   clearInterval(sweepTimer);
+  clearInterval(videoSweepTimer);
   sweepTimer = null;
+  videoSweepTimer = null;
 }
 
 module.exports = {

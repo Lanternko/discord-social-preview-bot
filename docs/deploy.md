@@ -15,6 +15,8 @@ npm start
 
 每次安裝依賴後，需在實際執行目錄跑 `npm run memory:setup` 安裝約 130 MiB 的本機語意模型。模型缺失時只有文字及錯字搜尋。測試機可用 `TEST_MEMORY_MODEL=true npm run test:memory` 驗證。新增的 /memory 子指令在 Bot 重啟後由既有註冊流程更新。
 
+IG Reel 上傳與影片問答需要 `ffmpeg` 和 yt-dlp：`uv tool install "yt-dlp[default]"`。IG 改版後抓不到時先跑 `uv tool upgrade yt-dlp`，不用重啟 Bot。沒裝時 Reel 退回 viewer。
+
 ## Production deployment
 
 GitHub main 是發布來源。正式機的 [watchdog](../scripts/bot-watchdog.sh) 從腳本中的 REPO 工作目錄啟動 Node，重啟會讀到當時的檔案，包括未提交變更。push 不會自行更新該目錄，磁碟上的 HEAD 也不能證明已執行中的程序載入哪一版。

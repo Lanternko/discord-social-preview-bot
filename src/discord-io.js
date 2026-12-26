@@ -371,7 +371,7 @@ async function resolveOutgoing(payload, message, options = {}) {
   if (base.panoramaImages)
     return await resolvePanorama(base, message, options);
   const videoUrl = base.videoAttachment;
-  const attachmentEmbeds = base.videoAttachmentEmbeds;
+  let attachmentEmbeds = base.videoAttachmentEmbeds;
   const attachmentContent = base.videoAttachmentContent;
   const missContent = base.videoAttachmentMissContent;
   delete base.videoAttachment;
@@ -394,6 +394,8 @@ async function resolveOutgoing(payload, message, options = {}) {
   base.files = [
     new AttachmentBuilder(attachment.buffer, { name: attachment.name }),
   ];
+  // Instagram only learns the caption from the download itself.
+  if (attachment.embeds) attachmentEmbeds = attachment.embeds;
   // Now that the video attached, pick how the caption rides with it:
   //   1. `videoAttachmentContent` (Bilibili) — a text info bar shown as message
   //      content ABOVE the player, replacing the embed box entirely (clickable
