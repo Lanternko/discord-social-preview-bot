@@ -1,6 +1,6 @@
 # Privacy Policy / 隱私權政策
 
-**Last updated / 最後更新：2026-12-24**
+**Last updated / 最後更新：2026-12-27**
 
 This policy covers the Discord application **西寶** (application ID `1491051091524059316`, "the bot"), operated by an individual developer (GitHub: [Lanternko](https://github.com/Lanternko)). The bot is open source: <https://github.com/Lanternko/discord-social-preview-bot>.
 
@@ -26,6 +26,7 @@ The bot uses Discord's Message Content intent, so it receives the content of mes
 | Detect supported links | Message text, checked for URLs | No. Only the URL is processed; a 60-second in-memory record prevents duplicate replies. |
 | Spot reposts (on by default, administrators can disable it with `/repost-police`) | Supported links in messages, who posted them and when | Yes, see section 3. The message text is not kept. |
 | Answer a mention, reply or command | The message, attached images, and the message being replied to | Yes, see section 3. |
+| Answer a question about a video (only when someone replies to it, mentions the bot and asks) | The replied-to video, uploaded or linked: still frames, its speech as text, and its title and caption | Temporarily, see section 3. |
 | Give the reply context (Standard and Detailed plans only) | About the last 15 messages in the channel | Short excerpts may be held until summarised, see section 3. |
 | Learn nicknames members use for each other | Messages in servers where the bot already holds memory, kept in an in-memory buffer of at most 80 messages per channel | The raw messages are never written to disk. Only a confirmed nickname is saved. |
 | Count how active each member is | The author of each message (not its text) | Yes, a per-member message count. |
@@ -41,6 +42,7 @@ When asked to remember, the bot may send relevant excerpts from retained exchang
 | Data | Contents | Retention |
 |---|---|---|
 | Short-term conversation memory | Recent turns between members and the bot in a channel | In memory only; cleared after 30 minutes of inactivity or on restart. |
+| Temporary video files | Instagram videos downloaded for a preview, and for video questions the linked video, still frames, speech text, title and caption | Expires after 6 hours, removed by an hourly clean-up. Not linked to the person who posted or asked. |
 | Memory choice | Server and user IDs with a disabled marker or the time memory resumed | Until changed or the server data is erased |
 | Conversation log | Explicit shared events with author ID and time, messages sent to the bot and its replies, with user ID, display name, time, scope and explicitly mentioned group members’ IDs | 90 days, at most 500 messages per channel including replies. Your own entries are deleted earlier on request (section 6). |
 | Member memory | Per server and per member: display name, short notes about speaking style, frequent topics and interaction preferences, nicknames, and the IDs and times of the messages that support each note | Notes that are not re-confirmed are dropped after roughly 120 to 180 days. Deleted on request (section 6). |
@@ -67,6 +69,8 @@ To generate replies, translations, image descriptions and memory notes, the bot 
 - Groq
 - Moonshot AI (Kimi)
 - Vercel AI Gateway (which routes to Z.ai GLM models)
+
+When someone asks about a video, still frames go to DeepSeek or OpenAI and the audio track goes to Groq to be turned into text; that text, the title and the caption go to the providers above. A video whose poster used `/memory off` is not read for this.
 
 Requests contain message text, display names, and the stored memory notes relevant to the conversation. They do not contain Discord account email addresses or tokens. Each provider handles the data under its own terms and privacy policy.
 
@@ -129,6 +133,7 @@ This policy may be updated when the bot's features change. The date at the top s
 | 偵測支援的連結 | 訊息文字（只檢查網址） | 否。只處理網址；另有 60 秒的記憶體紀錄避免重複回覆。 |
 | 抓重複貼文（管理員可用 `/repost-police` 關閉，預設開啟） | 訊息裡支援的連結、貼文者與時間 | 是，見第 3 節；不保存訊息文字。 |
 | 回應 @、回覆或指令 | 該則訊息、附圖、被回覆的那則訊息 | 是，見第 3 節。 |
+| 回答影片問題（只在有人回覆影片、@西寶 並提問時） | 被回覆的影片（上傳或連結）：截圖、語音轉成的文字、標題與說明 | 暫存，見第 3 節。 |
 | 提供回覆的前文（僅標準、精細方案） | 頻道最近約 15 則訊息 | 短片段可能暫存到整理成摘要為止，見第 3 節。 |
 | 學習群友之間的暱稱 | 西寶已有記憶的伺服器裡的訊息，只放在記憶體緩衝區（每頻道最多 80 則） | 原始訊息不寫入硬碟，只儲存確認過的暱稱。 |
 | 統計成員活躍度 | 每則訊息的發言者（不含內容） | 是，每位成員的訊息數。 |
@@ -144,6 +149,7 @@ This policy may be updated when the bot's features change. The date at the top s
 | 資料 | 內容 | 保存期限 |
 |---|---|---|
 | 短期對話記憶 | 頻道中成員與西寶最近的對話 | 只在記憶體；閒置 30 分鐘或重啟後清除。 |
+| 影片暫存檔 | 為預覽下載的 Instagram 影片，以及影片問答用的連結影片、截圖、語音文字、標題與說明 | 6 小時後過期，每小時清理；不記錄是誰貼的或誰問的。 |
 | 記憶偏好 | 伺服器與使用者 ID、停用標記或重新開啟時間 | 直到設定變更或清除伺服器資料 |
 | 對話紀錄 | 手動建立的共同事件、作者 ID 與時間，傳給西寶的訊息與她的回覆，含使用者 ID、顯示名稱、時間、範圍與明確標註的小組成員 ID | 90 天，每頻道最多 500 筆發言（含回覆）；你自己的紀錄可依請求提前刪除（第 6 節）。 |
 | 成員記憶 | 每個伺服器、每位成員：顯示名稱、說話風格／常聊話題／互動偏好的簡短紀錄、暱稱，以及佐證訊息的 ID 與時間 | 沒有再被印證的紀錄約 120 至 180 天後移除；可依請求刪除（第 6 節）。 |
@@ -170,6 +176,8 @@ This policy may be updated when the bot's features change. The date at the top s
 - Groq
 - Moonshot AI（Kimi）
 - Vercel AI Gateway（轉送至 Z.ai GLM 模型）
+
+有人詢問影片時，截圖會傳給 DeepSeek 或 OpenAI，音軌會傳給 Groq 轉成文字，轉出的文字、標題與說明再傳給上述供應商。貼影片的人若已使用 `/memory off`，西寶不會為此讀取該影片。
 
 請求內容包含訊息文字、顯示名稱，以及與該對話相關的記憶紀錄；不包含 Discord 帳號的電子郵件或 token。各供應商依其自身的條款與隱私權政策處理資料。
 

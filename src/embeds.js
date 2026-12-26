@@ -212,7 +212,7 @@ const INSTAGRAM_EMBED_COLOR = 0xe1306c;
 
 // An Instagram photo post as the bot's own gallery: @user + caption on the
 // lead, one full-size image per embed. The images stay remote (cdninstagram).
-function buildInstagramGalleryEmbeds(url, meta) {
+function buildInstagramLeadEmbed(url, meta) {
   const lead = new EmbedBuilder()
     .setColor(INSTAGRAM_EMBED_COLOR)
     .setURL(url)
@@ -229,9 +229,13 @@ function buildInstagramGalleryEmbeds(url, meta) {
     });
   }
   if (meta.caption) lead.setDescription(trimDescription(meta.caption, 1024));
+  return lead;
+}
+
+function buildInstagramGalleryEmbeds(url, meta) {
   return buildGalleryEmbeds({
     url,
-    leadEmbed: lead,
+    leadEmbed: buildInstagramLeadEmbed(url, meta),
     images: meta.images,
     hidden: meta.imageCount - meta.images.length,
     color: INSTAGRAM_EMBED_COLOR,
@@ -271,5 +275,6 @@ module.exports = {
   buildPttEmbed,
   buildPinterestEmbed,
   buildBilibiliEmbed,
+  buildInstagramLeadEmbed,
   buildInstagramGalleryEmbeds,
 };

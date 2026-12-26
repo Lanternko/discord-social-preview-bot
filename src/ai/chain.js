@@ -59,6 +59,7 @@ const { findReplyProvenance, buildProvenanceBlock } = require("../message-proven
 const { getTierConfig, TIER_REQUIRES_KEY } = require("../tier-config");
 const { isDeepSeekPeak } = require("./peak-hours");
 const { buildUserTurn } = require("./persona");
+const videoContext = require("./video-context");
 const { lookupConversation, recordExchange } = require("./memory");
 const { conversationScope, wantsRecall } = require("./conversation-recall");
 const { t, allVariants } = require("../system-text");
@@ -114,7 +115,7 @@ const {
 } = require("./emoji-resolver");
 const { buildStickerPromptBlock } = require("./sticker-resolver");
 const { extractReactions, buildReactionPromptBlock } = require("./reaction-resolver");
-const { loadVisionImages, buildImageNote } = require("./vision");
+const { collectFromMessage, loadVisionImages, buildImageNote } = require("./vision");
 const {
   callGemini,
   callGroq,
@@ -728,6 +729,10 @@ function buildGuildChain(
   // A metered-out reply makes no call at all, pictures included.
   if (result.rateLimited) return result;
 
+  return withVision(result, guildId, images);
+}
+
+function withVision(result, guildId, images) {
   const vision = [buildVisionEntry(guildId, images), buildLunaVisionEntry(images)]
     .filter(Boolean);
   if (vision.length === 0) return result;
@@ -884,13 +889,13 @@ async function fetchReferencedMessage(message) {
 async function generateAIReply(message, userText, options = {}) {
   const {
     personaOverride = null,
-    personaSuffix = "",
+    personaSuffix: suffix = "",
     maxReplyChars = null,
     // Floors, not overrides: a skill declares the budget its output format
     // needs (a story cannot fit 入門's 180 tokens), but a tier already granting
     // more keeps its own, larger limit.
-    minTokens = 0,
-    minReplyChars = 0,
+    minTokens: tokenFloor = 0,
+    minReplyChars: replyFloor = 0,
     // Extra material a skill gathered for THIS call (story ingredients). It is
     // user-authored Discord text, so it goes in as a user turn beside the group
     // context — never into the system prompt.
@@ -910,8 +915,14 @@ async function generateAIReply(message, userText, options = {}) {
     // returned text). Only the mention path passes one — a recap has no
     // message to react to.
     reactionSink = null,
+    // The caller read the text as a question; if the replied-to message holds a
+    // video, 西寶 watches it first.
+    videoQuestion = false,
     providerOptions = {},
   } = options;
+  let personaSuffix = suffix;
+  let minTokens = tokenFloor;
+  let minReplyChars = replyFloor;
   const version = memoryPrefs.revision(message.guildId);
   const enabled = memoryPrefs.canUseMessage(message);
   const recordMemory = enabled && shouldRecord;
@@ -933,16 +944,36 @@ async function generateAIReply(message, userText, options = {}) {
   // context block (further down) and — when the @ itself carries no attachment
   // —— the image 西寶 is being asked about.
   const referenced = includeContext ? await fetchReferencedMessage(message) : null;
-  const images = await loadVisionImages(message, referenced);
+  // A picture attached to the question itself is what she is being asked about.
+  const videoSource = videoQuestion && referenced && collectFromMessage(message).length === 0
+    ? await videoContext.findVideoSource(referenced, {
+        channelId: message.channelId,
+        guildId: message.guildId,
+      })
+    : null;
+  let images = videoSource ? [] : await loadVisionImages(message, referenced);
 
-  const { chain: guildChain, rateLimited, limitReason } = buildGuildChain(
+  let metered = buildGuildChain(
     message.guildId,
     tierConfig,
     providerOptions,
     new Date(),
     images,
   );
-  if (rateLimited) return quotaReply(limitReason);
+  if (metered.rateLimited) return quotaReply(metered.limitReason);
+  // Downloading and transcribing only starts once the quota let this reply
+  // through; the frames then get the same vision entries a photo would.
+  const video = videoSource ? await videoContext.loadVideoContext(videoSource) : null;
+  if (videoSource) {
+    images = video ? video.images : await loadVisionImages(message, referenced);
+    metered = withVision(metered, message.guildId, images);
+  }
+  if (video) {
+    personaSuffix = [personaSuffix, videoContext.VIDEO_ANSWER_RULES].filter(Boolean).join("\n\n");
+    minTokens = Math.max(minTokens, 900);
+    minReplyChars = Math.max(minReplyChars, 1500);
+  }
+  const guildChain = metered.chain;
   if (guildChain.length === 0) return null;
   const userTurn = buildUserTurn(message, userText, buildImageNote(images.length));
   const scope = conversationScope(message, userText);
@@ -1212,6 +1243,10 @@ async function generateAIReply(message, userText, options = {}) {
   if (replyBlock) {
     turns.splice(turns.length - 1, 0, { role: "user", content: replyBlock });
   }
+  // Outside the memory budget: it has its own cap and is what was asked about.
+  if (video) {
+    turns.splice(turns.length - 1, 0, { role: "user", content: video.block });
+  }
 
   if (!current()) return null;
   const result = await runProviderChain(
@@ -1254,7 +1289,7 @@ async function generateAIReply(message, userText, options = {}) {
     }
     const isPremium = isGuildKeyUsable(message.guildId) || DEEPSEEK_PREMIUM_GUILD_IDS.includes(message.guildId);
     console.log(
-      `[ai] used ${result.provider.label} tier=${tierConfig.tier} premium=${isPremium} len=${result.text.length} history_before=${history.length} scope=${scope.kind} recall_hits=${conversation.hits} memory_chars=${AI_MEMORY_CONTEXT_CHARS - remaining} group_ctx=${groupContextSize} target_ctx=${targetCtxSize} compare_ctx=${compareCtxSize} details=${detailCtxSize} reply_ctx=${replyBlock ? 1 : 0} provenance=${provenanceBlock ? 1 : 0} images=${images.length} roster=${roster.length} profile=${profileBlock ? 1 : 0} extra_ctx=${material.length}`,
+      `[ai] used ${result.provider.label} tier=${tierConfig.tier} premium=${isPremium} len=${result.text.length} history_before=${history.length} scope=${scope.kind} recall_hits=${conversation.hits} memory_chars=${AI_MEMORY_CONTEXT_CHARS - remaining} group_ctx=${groupContextSize} target_ctx=${targetCtxSize} compare_ctx=${compareCtxSize} details=${detailCtxSize} reply_ctx=${replyBlock ? 1 : 0} provenance=${provenanceBlock ? 1 : 0} images=${images.length} video=${video ? 1 : 0} roster=${roster.length} profile=${profileBlock ? 1 : 0} extra_ctx=${material.length}`,
     );
 
     if (AI_LONG_TERM_MEMORY_ENABLED && recordMemory) {

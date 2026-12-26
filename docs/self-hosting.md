@@ -18,6 +18,13 @@ Linux 另外需要：
 sudo npx playwright install-deps chromium
 ```
 
+想讓 Instagram Reel 直接在 Discord 播放、也能回覆影片問西寶，再裝 `ffmpeg` 和 yt-dlp（可略過，略過時 Reel 改貼轉址連結；Docker 映像沒有內建這兩個）：
+
+```bash
+sudo apt install ffmpeg
+uv tool install "yt-dlp[default]"   # 或 pipx install "yt-dlp[default]"
+```
+
 ## 2. 建立 Discord Bot
 
 1. [Discord Developer Portal](https://discord.com/developers/applications) → **New Application**
@@ -75,6 +82,7 @@ docker run -d --name discord-social-preview-bot --restart unless-stopped \
 | 同一則訊息回兩次 | 同個 token 開了兩個 instance：`ps aux \| grep "[n]ode src/index.js"` |
 | Threads 預覽很慢 / 退成 fixer | Playwright 版本更新後沒裝 browser：再跑一次 `npx playwright install chromium` |
 | @西寶 只回寫死的句子 | 所有 AI 層都失敗；log 裡找 `[ai] chain exhausted` 往上看是哪一層、什麼原因 |
+| Reel 又變回轉址連結 | log 找 `[social-video]`；多半是 IG 改版，跑 `uv tool upgrade yt-dlp` |
 | 巴哈限制板只有部分內容 | 登入牆後的內容抓不到；場外可設 `BAHA_USER_ID` / `BAHA_PASSWORD` |
 
 **安全**：不要 commit `.env`、不要把 bot token 貼到任何公開地方；外洩了立刻到 Developer Portal → Bot → **Reset Token**。

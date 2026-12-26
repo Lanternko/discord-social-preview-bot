@@ -1,4 +1,12 @@
+const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
+
+// `uv tool install yt-dlp` puts it here, which cron's PATH does not include.
+function defaultYtDlpPath() {
+  const local = path.join(os.homedir(), ".local", "bin", "yt-dlp");
+  return fs.existsSync(local) ? local : "yt-dlp";
+}
 
 function parsePositiveIntEnv(name, defaultValue) {
   const raw = process.env[name];
@@ -395,6 +403,25 @@ module.exports = {
     "VIDEO_ATTACHMENT_TIMEOUT_MS",
     20000,
   ),
+  // Instagram video via yt-dlp (src/social-video.js). A missing binary only
+  // means every reel falls back to the viewer chain.
+  SOCIAL_VIDEO_ENABLED:
+    (process.env.SOCIAL_VIDEO_ENABLED || "true").toLowerCase() === "true",
+  YT_DLP_PATH: process.env.YT_DLP_PATH || defaultYtDlpPath(),
+  VIDEO_CACHE_DIR:
+    process.env.VIDEO_CACHE_DIR || path.join(os.tmpdir(), "xibao-video-cache"),
+  VIDEO_CACHE_TTL_MS: parsePositiveIntEnv("VIDEO_CACHE_TTL_MS", 6 * 3600_000),
+  VIDEO_CACHE_MAX_BYTES: parsePositiveIntEnv(
+    "VIDEO_CACHE_MAX_BYTES",
+    2 * 1024 ** 3,
+  ),
+  // Replying to a video and asking 西寶 about it (src/ai/video-context.js).
+  VIDEO_QA_ENABLED:
+    (process.env.VIDEO_QA_ENABLED || "true").toLowerCase() === "true",
+  VIDEO_QA_MAX_SECONDS: parsePositiveIntEnv("VIDEO_QA_MAX_SECONDS", 600),
+  VIDEO_QA_FRAMES: Math.min(16, parsePositiveIntEnv("VIDEO_QA_FRAMES", 8)),
+  VIDEO_QA_TRANSCRIBE_MODEL:
+    process.env.VIDEO_QA_TRANSCRIBE_MODEL || "whisper-large-v3-turbo",
   OPENAI_API_KEY: process.env.OPENAI_API_KEY,
   OPENAI_MODEL: process.env.OPENAI_MODEL || "gpt-5.6-luna",
   OPENAI_BASE_URL:

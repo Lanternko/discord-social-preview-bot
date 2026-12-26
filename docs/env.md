@@ -52,6 +52,11 @@
 | `VIDEO_ATTACHMENT_MAX_BYTES` | `0`（自動） | `0` = 用該伺服器 boost tier 的 Discord 上傳上限（25 / 50 / 100 MiB）。填正整數再往下 clamp，永遠不超過伺服器上限 |
 | `VIDEO_ATTACHMENT_MAX_CONCURRENT` | `2` | 全域同時下載上限。滿了時新的影片貼文直接退回 fixer，不排隊、不堆積 |
 | `VIDEO_ATTACHMENT_TIMEOUT_MS` | `20000` | 單支影片下載逾時 → 退回 fixer |
+| `SOCIAL_VIDEO_ENABLED` | `true` | IG Reel 先用 yt-dlp 下載再上傳 mp4。`false` = 只走 viewer。同時受 `VIDEO_ATTACHMENT_ENABLED` 與白名單控制 |
+| `YT_DLP_PATH` | `~/.local/bin/yt-dlp`，沒有就找 PATH | 沒裝也能跑，只是 Reel 全部退回 viewer、影片問答看不到連結影片。另需 `ffmpeg` / `ffprobe` |
+| `VIDEO_CACHE_DIR` | 系統暫存目錄下的 `xibao-video-cache` | 影片與影片問答的暫存。只清自己命名的檔案 |
+| `VIDEO_CACHE_TTL_MS` | `21600000`（6 小時） | 暫存多久後過期，每小時清一次。改長要同步改[隱私權政策](privacy-policy.md) |
+| `VIDEO_CACHE_MAX_BYTES` | `2147483648`（2 GiB） | 暫存總上限，超過先刪最舊的 |
 
 ## 巴哈姆特登入（場外 bsn=60076）
 
@@ -79,6 +84,10 @@
 | `VISION_FETCH_TIMEOUT_MS` | `10000` | 我們去 Discord CDN 抓圖的逾時 |
 | `VISION_TIMEOUT_MS` | `25000` | vision 呼叫本身的逾時，比文字的 `AI_TIMEOUT_MS` 長 |
 | `OPENAI_VISION_ENABLED` | `true` | DeepSeek vision 失敗時由 Luna（`OPENAI_MODEL`）帶圖再看一次；label `openai:<model>:vision`，用 owner 的 `OPENAI_API_KEY`。`false` = 只有 DeepSeek 看得到圖 |
+| `VIDEO_QA_ENABLED` | `true` | 回覆影片並 @西寶 提問時，她先看影片再回答。見 [ai-providers.md](ai-providers.md#影片問答) |
+| `VIDEO_QA_MAX_SECONDS` | `600` | 超過這個長度就直說太長 |
+| `VIDEO_QA_FRAMES` | `8` | 每支影片截幾張圖給 vision（上限 16） |
+| `VIDEO_QA_TRANSCRIBE_MODEL` | `whisper-large-v3-turbo` | Groq 語音轉文字模型，用 `GROQ_API_KEY`。沒金鑰就只看畫面，並講明沒聽到 |
 | `STORY_FLASH_MODEL` | `deepseek-flash` | 睡前故事鏈的第一層（思考開）。2026-09-26 同素材實測：一篇約 15–25 s、思考 2–4k tokens，品質不輸 v4-pro，成本約 1/4 |
 | `STORY_FLASH_TIMEOUT_MS` | `120000` | 上面那層的逾時；失敗就掉到 v4-pro |
 | `STORY_DEEPSEEK_MODEL` | `deepseek-v4-pro` | 睡前故事鏈的第二層（思考開）。兩輪盲測（2026-09-25）唯一沒有爛篇的模型，但錢幾乎都花在思考（3–9k tokens 寫 ~200 tokens 的故事）；一篇約 40–60 s |

@@ -4,7 +4,10 @@ const {
   VIDEO_ATTACHMENT_MAX_BYTES,
   VIDEO_ATTACHMENT_MAX_CONCURRENT,
   VIDEO_ATTACHMENT_TIMEOUT_MS,
+  SOCIAL_VIDEO_ENABLED,
 } = require("./config");
+const social = require("./social-video");
+const { buildInstagramLeadEmbed } = require("./embeds");
 
 const BROWSER_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
@@ -62,9 +65,42 @@ async function readCapped(response, maxBytes) {
   return Buffer.concat(chunks);
 }
 
+// An Instagram post page → its mp4 via yt-dlp, shrunk to this guild's limit when
+// needed, plus a caption card. Null → the caller's viewer chain. Never throws.
+async function fetchInstagramVideo(pageUrl, guild) {
+  if (!SOCIAL_VIDEO_ENABLED || !isGuildVideoAllowed(guild)) return null;
+  try {
+    const source = social.toSocialVideoSource(pageUrl);
+    if (!source) return null;
+    const video = await social.fetchSocialVideo(source.url);
+    if (!video.ok) return null;
+    const buffer = await social.readVideoWithin(video.file, effectiveMaxBytes(guild));
+    if (!buffer) return null;
+    console.log(
+      `[video] instagram attached bytes=${buffer.length} original=${video.bytes} cached=${Boolean(video.cached)} guild=${guild.id}`,
+    );
+    const { uploader, handle, description } = video.meta;
+    return {
+      buffer,
+      name: "video.mp4",
+      embeds: [
+        buildInstagramLeadEmbed(source.url, {
+          username: handle,
+          fullName: uploader === handle ? null : uploader,
+          caption: description,
+        }),
+      ],
+    };
+  } catch (error) {
+    console.warn(`[video] instagram failed: ${error.message} → viewer`);
+    return null;
+  }
+}
+
 // Download `url` as a Discord-uploadable video attachment, or return null to
 // signal the caller should fall back to the fixer link. Never throws.
 async function fetchVideoAttachment(url, guild) {
+  if (url?.instagramPage) return fetchInstagramVideo(url.instagramPage, guild);
   // Both of these used to return null silently, which made "the video just
   // doesn't play" impossible to tell apart from "the probe found no video".
   if (!url) {
