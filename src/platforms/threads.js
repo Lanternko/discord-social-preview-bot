@@ -325,7 +325,7 @@ function cardCandidate(url, raw, payload) {
     raw.twitterCard === "summary_large_image" && raw.image ? [raw.image] : [];
   if (raw.imageCount > images.length || (!text && !images.length && !raw.quotedPost)) return null;
   // The DOM media supplement can see an image nested in the quoted post.
-  // Preserve it in the fallback embed but display it only once in the PNG.
+  // Keep it in the fallback embed without treating it as a target slide.
   if (raw.mediaFromProbe && raw.quotedPost?.images?.length) {
     const quoted = new Set(raw.quotedPost.images.map(src => src.split("?")[0]));
     images = images.filter(src => !quoted.has(src.split("?")[0]));

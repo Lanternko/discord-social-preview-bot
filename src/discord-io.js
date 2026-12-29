@@ -2,13 +2,17 @@ const {
   MessageFlags,
   PermissionsBitField,
   AttachmentBuilder,
+  ContainerBuilder,
   EmbedBuilder,
+  MediaGalleryBuilder,
+  TextDisplayBuilder,
 } = require("discord.js");
 const {
   SUPPRESS_ORIGINAL_EMBEDS,
   REPLY_MODE,
   EMBED_CHECK_DELAY_MS,
   DEDUPE_WINDOW_MS,
+  MULTI_IMAGE_PREVIEW_COUNT,
 } = require("./config");
 const { tryRecoverEmbedFromUrls } = require("./og-fallback");
 const {
@@ -19,8 +23,8 @@ const {
   embedHasPostMedia,
   hasMeaningfulText,
 } = require("./viewer-cards");
-const { spoilerLink, threadsSpoilerContainer } = require("./spoiler-preview");
-const { renderThreadsCard } = require("./threads-card");
+const { spoilerLink } = require("./spoiler-preview");
+const { renderThreadsCard, selectPosts } = require("./threads-card");
 const { fetchVideoAttachment, uploadLimitBytes } = require("./video");
 const { findBrokenEmbedVideo } = require("./embed-video-check");
 const { fetchSpoilerImageAttachments } = require("./image-attachment");
@@ -377,22 +381,60 @@ function canAttachCard(message) {
 
 const noMentions = { parse: [], repliedUser: false };
 
+function threadsImages(metadata) {
+  // Prefer a single album, starting with the target, then its quote, then
+  // the nearest selected ancestor. Do not mix different authors' photos.
+  for (const { post } of selectPosts(metadata).reverse()) {
+    if (post.images?.length) return post.images;
+    if (post.quotedPost?.images?.length) return post.quotedPost.images;
+  }
+  return [];
+}
+
+function threadsComponents(url, name, images, rows, spoiler) {
+  const gallery = urls => new MediaGalleryBuilder().addItems(
+    ...urls.map(url => ({ media: { url }, spoiler })),
+  );
+  const container = new ContainerBuilder()
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`<${url}>`))
+    .addMediaGalleryComponents(gallery([`attachment://${name}`]));
+  if (images.length) {
+    const shown = images.slice(0, MULTI_IMAGE_PREVIEW_COUNT);
+    for (const src of shown) {
+      const parsed = new URL(src);
+      if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+        throw new Error("Invalid Threads gallery URL");
+      }
+    }
+    container.addMediaGalleryComponents(gallery(shown));
+    const n = images.length - shown.length;
+    if (n) container.addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(`-# ... ${t("preview.moreImages", { n })}`),
+    );
+  }
+  if (rows?.length) container.addActionRowComponents(...rows);
+  // Public cards use the same ordered children without the spoiler wrapper.
+  return spoiler ? [container.setSpoiler(true).toJSON()] : container.toJSON().components;
+}
+
 async function resolveThreadsCard(card, base, message, options) {
-  const { canonicalUrl, metadata, spoiler } = card;
+  const { canonicalUrl, metadata, spoiler = false } = card;
   const limit = Math.min(uploadLimitBytes(message.guild), message.attachmentSizeLimit ?? Infinity);
   if (!canAttachCard(message) || !(limit > 0)) return base;
   const png = await renderThreadsCard(metadata, { render: options.renderThreadsCard });
   if (!png || png.length > limit) return base;
   const name = spoiler ? "SPOILER_threads.png" : "threads.png";
   const files = [new AttachmentBuilder(png, { name })];
-  if (spoiler) {
+  const images = threadsImages(metadata);
+  if (spoiler || images.length) {
     try {
+      const rows = spoiler ? card.rows : base.components;
       return {
-        files, components: [threadsSpoilerContainer(canonicalUrl, card.rows)],
+        files, components: threadsComponents(canonicalUrl, name, images, rows, spoiler),
         flags: base.flags | MessageFlags.IsComponentsV2, allowedMentions: noMentions,
       };
     } catch {
-      return spoilerLink(canonicalUrl);
+      return spoiler ? spoilerLink(canonicalUrl) : base;
     }
   }
   return {
@@ -498,12 +540,13 @@ async function sendPreviews(message, payloads, options = {}) {
           ? noMentions : base.allowedMentions || { repliedUser: false },
       });
     } catch (error) {
-      if (isComponentsV2(base) && (error?.code === 50035 || isUploadTooLarge(error))) {
-        // Rejected hidden uploads must never re-enter the public fallback chain.
-        base = spoilerLink(payload.sourceUrl);
-      } else if (payload.threadsCard && base.files && isUploadTooLarge(error)) {
+      const rejectedV2 = isComponentsV2(base) && (error?.code === 50035 || isUploadTooLarge(error));
+      if (payload.threadsCard && base.files && (rejectedV2 || isUploadTooLarge(error))) {
         const { threadsCard, ...fallback } = payload;
         base = threadsCard.spoiler ? spoilerLink(threadsCard.canonicalUrl) : fallback;
+      } else if (rejectedV2) {
+        // Rejected hidden previews must never re-enter the public fallback chain.
+        base = spoilerLink(payload.sourceUrl);
       } else {
         // The attached video was over what Discord actually accepts here (our
         // per-tier cap is a guess). Resend as if the download had missed, so the
