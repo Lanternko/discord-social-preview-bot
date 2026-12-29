@@ -930,10 +930,7 @@ async function generateAIReply(message, userText, options = {}) {
   let minReplyChars = replyFloor;
   const version = memoryPrefs.revision(message.guildId);
   const enabled = memoryPrefs.canUseMessage(message);
-  const requester = {
-    guild: message.guild, guildId: message.guildId, user: message.author, channelId: message.channelId,
-  };
-  const access = enabled && useContext && await openReadSource(requester, message.channelId);
+  const access = enabled && useContext && await openReadSource(message, message.channelId, { useEvent: true });
   const recordMemory = shouldRecord && Boolean(access) && typeof onReplyReady === "function";
   const includeHistory = enabled && useHistory;
   const includeContext = Boolean(access);
@@ -954,7 +951,6 @@ async function generateAIReply(message, userText, options = {}) {
   // —— the image 西寶 is being asked about.
   const read = createLiveReader({
     guildId: message.guildId, channelId: message.channelId, botId: message.client?.user?.id,
-    canReadMember: access?.canReadMember,
   });
   const ref = includeContext ? await fetchReferencedMessage(message) : null;
   const refInfo = ref && await read(ref, { direct: true });
@@ -1032,7 +1028,7 @@ async function generateAIReply(message, userText, options = {}) {
   if (replyBlock) shown.add(referenced.id);
   const lookup = {
     guildId: message.guildId, channelId: message.channelId, userId: message.author?.id,
-    scope, query: intentText, canReadMember: access?.canReadMember,
+    scope, query: intentText,
     maxTurns: tierConfig.memoryMaxTurns, maxHits: AI_MEMORY_RECALL_LIMIT,
   };
   const recent = includeContext && includeHistory
@@ -1112,7 +1108,6 @@ async function generateAIReply(message, userText, options = {}) {
       const samplesByUser = {};
       if (imitationActive) {
         for (const t of targets) {
-          if (!await access.canReadMember(t.userId)) continue;
           samplesByUser[t.userId] = await fetchUserSamples(
             access.channel,
             t.userId,
@@ -1251,8 +1246,10 @@ async function generateAIReply(message, userText, options = {}) {
     Math.max(tierConfig.maxTokens, minTokens),
     { screen: screenPersonaReply },
   );
-  // Membership or permissions may have changed during generation.
-  if (result && access && !await access.stillReadable()) return null;
+  // Recheck private membership and shared recall before returning the reply.
+  // Ordinary chat only needs the in-flight consent revision check.
+  const recheck = access?.privateThread || (recalling && scope.kind !== "personal");
+  if (result && recheck && !await access.stillReadable()) return null;
   if (!current()) return null;
   if (result) {
     // Before the cap and before memory, so the next turn never sees (and

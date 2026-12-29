@@ -258,13 +258,7 @@ function getConversationContext(options) {
 
 async function lookupConversation(options, encode = semanticScores) {
   const version = memoryPrefs.revision(options.guildId);
-  let pairs = scopedPairs(options);
-  if (options.canReadMember) {
-    const permitted = await Promise.all(pairs.map(async ([user]) =>
-      (await Promise.all(exchangeSources(user).map(options.canReadMember))).every(Boolean)));
-    pairs = pairs.filter((_, i) => permitted[i]);
-    if (version !== memoryPrefs.revision(options.guildId)) return selectConversation({ ...options, pairs: [] });
-  }
+  const pairs = scopedPairs(options);
   const exact = selectConversation({ ...options, pairs });
   if (!options.recall || exact.hits || !pairs.length || !options.maxChars) return exact;
   const terms = searchTerms(options.query).join(" ");

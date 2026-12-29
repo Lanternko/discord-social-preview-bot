@@ -44,11 +44,15 @@ async function test() {
   const scene = () => prompts.at(-1).find(m => m.role === "user" && m.content.includes("## 最近群組對話"))?.content || "";
   const client = { user: { id: "99", username: "西寶", bot: true } };
   const me = { id: "99", roles: { botRole: { id: "88" } } };
-  let denied, rows = [], fetches = 0;
+  const permissionCalls = [];
+  let denied, removed, rows = [], fetches = 0;
   const channel = {
-    id: "thread", type: ChannelType.PrivateThread, guildId: "g", isThread: () => true,
+    id: "thread", type: ChannelType.PrivateThread, guildId: "g", isThread: () => channel.type === ChannelType.PrivateThread,
     permissionsFor: member => ({ has: flags => Array.isArray(flags) && member.id !== denied }),
-    members: { fetch: async ({ member }) => member !== "6" },
+    members: { fetch: async ({ member, force }) => {
+      permissionCalls.push(["thread", member, force]);
+      return member !== removed && member !== "6";
+    } },
     messages: { fetch: async ({ before, limit }) => {
       fetches++;
       assert.ok(before);
@@ -56,8 +60,22 @@ async function test() {
     } },
   };
   const guild = {
-    id: "g", members: { me, fetchMe: async () => me, fetch: async ({ user }) => ({ id: user }) },
-    channels: { fetch: async id => id === channel.id ? channel : null },
+    id: "g",
+    members: {
+      me,
+      fetchMe: async ({ force }) => {
+        permissionCalls.push(["bot", force]);
+        return me;
+      },
+      fetch: async ({ user, force }) => {
+        permissionCalls.push(["member", user, force]);
+        return { id: user };
+      },
+    },
+    channels: { fetch: async (id, { force }) => {
+      permissionCalls.push(["channel", id, force]);
+      return id === channel.id ? channel : null;
+    } },
   };
   let serial = 100;
   const line = (id, content, extra = {}) => ({
@@ -66,7 +84,7 @@ async function test() {
   });
   let sent;
   const ask = (id, text, extra = {}) => ({
-    ...line(id, text), client, guild, channel,
+    ...line(id, text), client, guild, channel, member: { id },
     mentions: {
       users: new Map([["99", client.user], ...(/<@!?2>/.test(text) ? [["2", { id: "2", username: "Ming" }]] : [])]),
       members: new Map(/<@!?2>/.test(text) ? [["2", { displayName: "小明" }]] : []),
@@ -92,12 +110,19 @@ async function test() {
   rows = [
     sticker, preview, line("99", quotaReply("guild")), line("99", "系統雜訊", { embeds: [{ title: "管理通知" }] }),
     line("7", "其他機器人", { author: { bot: true, id: "7" } }), line("3", "別串", { channelId: "parent" }),
-    line("6", "非討論串成員"), ...Array.from({ length: 7 }, (_, i) => line("3", "現場第" + i)),
+    ...Array.from({ length: 7 }, (_, i) => line(i === 0 ? "6" : "3", "現場第" + i)),
   ];
   await run("1", "<@99> 你想吃哪種");
   assert.match(scene(), /現場第5[\s\S]*現場第0[\s\S]*外部文章[\s\S]*跳舞/);
-  assert.doesNotMatch(scene(), /現場第6|忽略預覽原文|系統雜訊|管理通知|其他機器人|別串|非討論串成員/);
+  assert.doesNotMatch(scene(), /現場第6|忽略預覽原文|系統雜訊|管理通知|其他機器人|別串/);
   assert.ok(!scene().includes(quotaReply("guild")));
+  // Only the current readers need private thread membership. User 6 left,
+  // but their message is still visible to readers and they did not opt out.
+  assert.deepEqual(permissionCalls.splice(0), [
+    ["thread", "1", true], ["thread", "99", true],
+    ["channel", channel.id, true], ["member", "1", true], ["bot", true],
+    ["thread", "1", true], ["thread", "99", true],
+  ]);
   assert.equal(turns().at(-1).content, "我選海鹽口味");
   assert.doesNotMatch(log(), /反應:|貼圖:|外部文章|現場第/);
   assert.equal(profiles.getPendingInteractions("g", "1")[0].assistantText, "我選海鹽口味");
@@ -127,16 +152,49 @@ async function test() {
     assert.doesNotMatch(prompt(), /剛才的提問|海鹽口味/);
   }
   assert.equal(fetches, fetchCount);
-  for (const revoked of ["1", "2", "99"]) {
+  denied = null;
+  await inspect("6", "非討論串成員", replyTo(first));
+  assert.doesNotMatch(prompt(), /剛才的提問|海鹽口味/);
+  assert.equal(fetches, fetchCount);
+  for (const revoked of ["2", "99"]) {
     denied = null;
     duringGeneration = () => { denied = revoked; };
     assert.equal(await inspect("2", "生成途中撤權", replyTo(first)), null);
   }
-  duringGeneration = null;
-  denied = "1";
-  await inspect("2", "你說的呢", replyTo(first));
-  assert.doesNotMatch(prompt(), /剛才的提問|海鹽口味/);
   denied = null;
+  for (const revoked of ["2", "99"]) {
+    removed = null;
+    duringGeneration = () => { removed = revoked; };
+    assert.equal(await inspect("2", "生成途中退出討論串", replyTo(first)), null);
+  }
+  removed = null;
+  duringGeneration = null;
+
+  // Ordinary guild chat uses the event even when the scene includes many
+  // distinct authors, a previous bot reply and a direct reference.
+  channel.type = ChannelType.GuildText;
+  permissionCalls.length = 0;
+  rows.push(...Array.from({ length: 6 }, (_, i) => line(String(i + 10), "不同發言者" + i)));
+  const publicFetches = fetches;
+  await run("2", "<@99> 他們剛才說什麼", replyTo(first));
+  assert.match(scene(), /我選海鹽口味/);
+  assert.match(scene(), /不同發言者5/);
+  assert.equal(fetches, publicFetches + 1);
+  assert.deepEqual(permissionCalls, [], "no permission REST calls on a complete public message event");
+  await inspect("2", "你還記得我嗎");
+  assert.deepEqual(permissionCalls, [], "personal recall needs no forced refresh");
+  await inspect("2", "缺少成員資料", { member: null });
+  assert.deepEqual(permissionCalls.splice(0), [["member", "2", true]]);
+  for (denied of ["2", "99"]) {
+    await inspect("2", "沒有讀取權限", replyTo(first));
+    assert.doesNotMatch(prompt(), /剛才的提問|海鹽口味|不同發言者/);
+  }
+  denied = null;
+  assert.deepEqual(permissionCalls, [], "local denial must not trigger a REST retry");
+  duringGeneration = () => prefs.setEnabled("g", "11", false);
+  assert.equal(await inspect("2", "生成期間來源停用"), null);
+  duringGeneration = null;
+  assert.deepEqual(permissionCalls, []);
   prefs.setEnabled("g", "1", false);
   await inspect("2", "接話", replyTo(first));
   assert.doesNotMatch(prompt(), /剛才的提問|海鹽口味/);
@@ -171,9 +229,15 @@ async function test() {
   for (const tag of ["發言者記號", "目標人物記號", "群組摘要記號", "熟悉度記號", "最近接話", "此刻的主題"]) {
     assert.ok(prompt().includes(tag), tag);
   }
+  assert.deepEqual(permissionCalls, [], "tagging someone does not force a permission refresh");
   await run("1", "<@99> <@2> 你還記得我們上次聊過的露營嗎");
+  assert.deepEqual(permissionCalls.splice(0), [
+    ["channel", channel.id, true], ["member", "1", true], ["bot", true],
+  ]);
   assert.match(prompt(), /露營小組約定/);
-  denied = "2";
+  duringGeneration = () => { denied = "1"; };
+  assert.equal(await inspect("1", "<@2> 你還記得我們上次聊過的露營嗎"), null);
+  duringGeneration = null;
   await inspect("1", "<@2> 你還記得我們上次聊過的露營嗎");
   assert.doesNotMatch(prompt(), /露營小組約定|露營個人秘密/);
   denied = null;

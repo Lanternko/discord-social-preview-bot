@@ -8,25 +8,21 @@ const LIVE_WINDOW_MS = 10 * 60_000;
 // The Discord message supplies ordering and visibility. For our own replies,
 // the receipt supplies clean text and the identities behind it (reply pings
 // are normally disabled). Unknown bot text must never become a fallback.
-function createLiveReader({ guildId, channelId, botId, canReadMember }) {
+function createLiveReader({ guildId, channelId, botId }) {
   const receipts = sentReplies(guildId, channelId);
-  async function allowed(ids, at) {
-    if (ids.some(id => !memoryPrefs.allowed(guildId, id, at))) return false;
-    return !canReadMember || (await Promise.all(ids.map(canReadMember))).every(Boolean);
-  }
   return async (m, { direct = false, messages } = {}) => {
     if (!m?.author?.id || m.system || m.webhookId ||
         (m.guildId && guildId && m.guildId !== guildId) ||
         (m.channelId && channelId && m.channelId !== channelId) ||
         !memoryPrefs.canUseMessage(m, guildId ?? m.guildId)) return null;
     if (m.author.id !== botId) {
-      if (m.author.bot || !await allowed([m.author.id], m.createdTimestamp)) return null;
+      if (m.author.bot) return null;
       return { kind: "human", sourceIds: [m.author.id] };
     }
 
     const receipt = receipts.get(m.id);
     if (receipt) {
-      if (!await allowed(receipt.sourceIds, receipt.at)) return null;
+      if (receipt.sourceIds.some(id => !memoryPrefs.allowed(guildId, id, receipt.at))) return null;
       return { kind: "chat", ...receipt };
     }
     if (direct) {
@@ -54,7 +50,7 @@ function createLiveReader({ guildId, channelId, botId, canReadMember }) {
       /https?:\/\//i.test(source?.content || "");
     if (!hasLink && !(direct && m.attachments?.size)) return null;
     const id = source?.author?.id || m.mentions?.repliedUser?.id || m.interactionMetadata?.user?.id;
-    if (!id || !await allowed([id], source?.createdTimestamp ?? m.createdTimestamp)) return null;
+    if (!id || !memoryPrefs.allowed(guildId, id, source?.createdTimestamp ?? m.createdTimestamp)) return null;
     return { kind: "preview", sourceIds: [id] };
   };
 }
