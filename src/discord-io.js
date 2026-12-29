@@ -19,8 +19,9 @@ const {
   embedHasPostMedia,
   hasMeaningfulText,
 } = require("./viewer-cards");
-const { spoilerLink } = require("./spoiler-preview");
-const { fetchVideoAttachment } = require("./video");
+const { spoilerLink, threadsSpoilerContainer } = require("./spoiler-preview");
+const { renderThreadsCard } = require("./threads-card");
+const { fetchVideoAttachment, uploadLimitBytes } = require("./video");
 const { findBrokenEmbedVideo } = require("./embed-video-check");
 const { fetchSpoilerImageAttachments } = require("./image-attachment");
 const { fetchPanoramaAttachment } = require("./panorama");
@@ -364,8 +365,46 @@ async function resolvePanorama(base, message, options = {}) {
   return base;
 }
 
+function isComponentsV2(payload) {
+  return (payload.flags & MessageFlags.IsComponentsV2) !== 0;
+}
+
+function canAttachCard(message) {
+  if (!message.inGuild?.() && !message.guild) return true;
+  const me = message.guild?.members?.me;
+  return Boolean(me && message.channel?.permissionsFor?.(me)?.has(PermissionsBitField.Flags.AttachFiles));
+}
+
+const noMentions = { parse: [], repliedUser: false };
+
+async function resolveThreadsCard(card, base, message, options) {
+  const { canonicalUrl, metadata, spoiler } = card;
+  const limit = Math.min(uploadLimitBytes(message.guild), message.attachmentSizeLimit ?? Infinity);
+  if (!canAttachCard(message) || !(limit > 0)) return base;
+  const png = await renderThreadsCard(metadata, { render: options.renderThreadsCard });
+  if (!png || png.length > limit) return base;
+  const name = spoiler ? "SPOILER_threads.png" : "threads.png";
+  const files = [new AttachmentBuilder(png, { name })];
+  if (spoiler) {
+    try {
+      return {
+        files, components: [threadsSpoilerContainer(canonicalUrl, card.rows)],
+        flags: base.flags | MessageFlags.IsComponentsV2, allowedMentions: noMentions,
+      };
+    } catch {
+      return spoilerLink(canonicalUrl);
+    }
+  }
+  return {
+    content: `<${canonicalUrl}>`, files,
+    ...(base.components ? { components: base.components } : {}),
+    flags: MessageFlags.SuppressEmbeds, allowedMentions: noMentions,
+  };
+}
+
 async function resolveOutgoing(payload, message, options = {}) {
-  const base = { ...payload };
+  const { threadsCard, ...base } = payload;
+  if (threadsCard) return resolveThreadsCard(threadsCard, base, message, options);
   if (base.spoilerImages)
     return await resolveSpoilerImages(base, message, options);
   if (base.panoramaImages)
@@ -455,14 +494,16 @@ async function sendPreviews(message, payloads, options = {}) {
     try {
       sentMessage = await postOutgoing(message, {
         ...base,
-        allowedMentions: base.flags === MessageFlags.IsComponentsV2
-          ? { repliedUser: false, parse: [] }
-          : { repliedUser: false },
+        allowedMentions: isComponentsV2(base) || payload.threadsCard
+          ? noMentions : base.allowedMentions || { repliedUser: false },
       });
     } catch (error) {
-      if (base.flags === MessageFlags.IsComponentsV2 && error?.code === 50035) {
-        // Discord rejected the card. Never retry with a public fixer.
+      if (isComponentsV2(base) && (error?.code === 50035 || isUploadTooLarge(error))) {
+        // Rejected hidden uploads must never re-enter the public fallback chain.
         base = spoilerLink(payload.sourceUrl);
+      } else if (payload.threadsCard && base.files && isUploadTooLarge(error)) {
+        const { threadsCard, ...fallback } = payload;
+        base = threadsCard.spoiler ? spoilerLink(threadsCard.canonicalUrl) : fallback;
       } else {
         // The attached video was over what Discord actually accepts here (our
         // per-tier cap is a guess). Resend as if the download had missed, so the
@@ -480,7 +521,7 @@ async function sendPreviews(message, payloads, options = {}) {
       }
       sentMessage = await postOutgoing(message, {
         ...base,
-        allowedMentions: { repliedUser: false },
+        allowedMentions: noMentions,
       });
     }
 
@@ -535,7 +576,7 @@ async function tryEmbedFallback(target, fallback, label) {
     await target.edit({
       content: "",
       ...fallback,
-      allowedMentions: { repliedUser: false },
+      allowedMentions: noMentions,
     });
     console.log(`[preview] ${label} used ${target.id}`);
     return true;

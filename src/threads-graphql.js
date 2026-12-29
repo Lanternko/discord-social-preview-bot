@@ -89,10 +89,7 @@ function findThread(json, code) {
   }
   return {
     post: items[targetIndex].post,
-    ancestors: items.slice(0, targetIndex).map((item) => ({
-      author: item?.post?.user?.username || null,
-      text: item?.post?.caption?.text || null,
-    })),
+    ancestors: items.slice(0, targetIndex).map((item) => shapePost(item?.post)),
   };
 }
 
@@ -126,8 +123,8 @@ function collectMedia(post) {
     if (!image) return;
     images.push(image);
     imageSizes.push({
-      width: candidates[0].width,
-      height: candidates[0].height,
+      width: candidates[0].width ?? null,
+      height: candidates[0].height ?? null,
     });
   };
 
@@ -146,29 +143,49 @@ function collectMedia(post) {
   return { images, imageSizes, videos };
 }
 
-function buildMetadata(post, code, ancestors = []) {
+// A quote belongs to its authoring post, never to the reply chain. Stop after
+// one level even if the API includes another quoted_post inside the quote.
+function shapePost(post, includeQuote = true) {
+  post ??= {};
+  const info = post.text_post_app_info;
+  const quote = info?.share_info?.quoted_post;
   const { images, imageSizes, videos } = collectMedia(post);
-  const description = post?.caption?.text || null;
-  const hasMedia = images.length > 0 || videos.length > 0;
-
   return {
-    title: buildTitle(post?.user),
-    description,
-    image: images[0] || null,
+    code: post.code ?? null,
+    author: post.user?.username || null,
+    avatarUrl: post.user?.profile_pic_url ?? null,
+    verified: post.user?.is_verified ?? null,
+    takenAt: post.taken_at ?? null,
+    text: post.caption?.text || null,
+    likeCount: post.like_count ?? null,
+    replyCount: info?.direct_reply_count ?? null,
+    isReply: info?.is_reply ?? null,
+    quotedPost: includeQuote && quote ? shapePost(quote, false) : null,
     images,
     imageSizes,
-    // buildThreadsPayload reads this to force a text-only post into the compact
-    // embed, so it has to mirror the card Threads would have served.
-    twitterCard: hasMedia ? "summary_large_image" : "summary",
     video: videos[0] || null,
     imageCount: images.length,
     videoCount: videos.length,
+  };
+}
+
+function buildMetadata(post, code, ancestors = []) {
+  const fields = shapePost(post);
+  const hasMedia = fields.imageCount > 0 || fields.videoCount > 0;
+  return {
+    ...fields,
+    title: buildTitle(post?.user),
+    description: fields.text,
+    image: fields.images[0] || null,
+    // buildThreadsPayload reads this to force a text-only post into the compact
+    // embed, so it has to mirror the card Threads would have served.
+    twitterCard: hasMedia ? "summary_large_image" : "summary",
     // Reply context (see buildReplyDescription in platforms/threads.js). The
     // caption is both `description` and `postText` here because GraphQL has one
     // text field — the probe needs two only because og:description and the DOM
     // body can disagree.
     ancestors,
-    postText: description,
+    postText: fields.text,
     code,
   };
 }

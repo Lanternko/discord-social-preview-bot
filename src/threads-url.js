@@ -5,9 +5,9 @@ const THREADS_ORIGIN_HOSTS = new Set([
   "www.threads.net",
 ]);
 
-const SHARE_PATH_PATTERN = /^\/share\/[A-Za-z0-9_-]{1,128}\/?$/;
+const SHARE_PATH_PATTERN = /^\/share\/([A-Za-z0-9_-]{1,128})\/?$/;
 const POST_PATH_PATTERN =
-  /^\/@[A-Za-z0-9._]{1,64}\/post\/[A-Za-z0-9_-]{1,128}(?:\/media)?\/?$/;
+  /^\/@[A-Za-z0-9._]{1,64}\/post\/([A-Za-z0-9_-]{1,128})(?:\/media)?\/?$/;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const RESOLVE_TIMEOUT_MS = 2500;
 const RESOLVE_MAX_CONCURRENT = 4;
@@ -80,8 +80,25 @@ function canonicalizeThreadsPostUrl(rawUrl) {
   parsed.hash = "";
   // `/media` is the lightbox view of the same post; its page carries no
   // author/text (title is a bare "Threads"), so always probe the post itself.
-  parsed.pathname = parsed.pathname.replace(/\/media\/?$/, "");
+  parsed.pathname = parsed.pathname.replace(/(\/post\/[^/]+)\/media\/?$/, "$1");
   return parsed.toString();
+}
+
+// Identity only. The link extractor also accepts HTTP and arbitrary query
+// strings. Never use this comparison to authorize a redirect or a fetch.
+function threadsPathId(url, pattern) {
+  const parsed = URL.parse(url);
+  if (!parsed || !THREADS_ORIGIN_HOSTS.has(parsed.hostname) ||
+      !["https:", "http:"].includes(parsed.protocol)) return null;
+  return parsed.pathname.match(pattern)?.[1] ?? null;
+}
+
+function threadsPostCode(url) {
+  return threadsPathId(url, POST_PATH_PATTERN);
+}
+
+function threadsShareToken(url) {
+  return threadsPathId(url, SHARE_PATH_PATTERN);
 }
 
 function getCached(key) {
@@ -313,6 +330,8 @@ module.exports = {
   hasUnsafeExplicitAuthority,
   exactThreadsShareUrl,
   canonicalizeThreadsPostUrl,
+  threadsPostCode,
+  threadsShareToken,
   resolveThreadsUrl,
   resetThreadsUrlResolverForTests,
   getThreadsUrlResolverStats,

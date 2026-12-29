@@ -29,7 +29,10 @@ const {
 } = require("./embeds");
 const { fetchPixivMeta, fetchPixivPageSizes } = require("./platforms/pixiv");
 const { buildBilibiliPayload } = require("./platforms/bilibili");
-const { buildThreadsPayload } = require("./platforms/threads");
+const { buildResolvedThreadsPayload } = require("./platforms/threads");
+const {
+  canonicalizeThreadsPostUrl, exactThreadsShareUrl, resolveThreadsUrl, threadsPostCode, threadsShareToken,
+} = require("./threads-url");
 const { buildSpoilerPreview } = require("./spoiler-preview");
 const { t } = require("./system-text");
 
@@ -218,7 +221,7 @@ async function buildPayload(url, spoiler) {
     if (isPinterestUrl(url)) return await buildPinterestPayload(url);
     if (isInstagramUrl(url)) return await buildInstagramPayload(url);
     if (isBilibiliUrl(url)) return await buildBilibiliPayload(url);
-    if (isThreadsUrl(url)) return await buildThreadsPayload(url);
+    if (isThreadsUrl(url)) return await buildResolvedThreadsPayload(url);
     if (isTwitterUrl(url)) {
       console.log(`[preview] fixer twitter ${url}`);
       return await buildTwitterPayload(url, spoiler);
@@ -252,9 +255,42 @@ async function buildPayload(url, spoiler) {
   }
 }
 
+// Keep input order and prefer a URL accepted by the strict resolver.
+function mergeThreadsAliases(links, key, validate) {
+  const seen = new Map();
+  return links.filter(link => {
+    if (!link[key]) return true;
+    const first = seen.get(link[key]);
+    if (first) {
+      first.spoiler ||= link.spoiler;
+      if (!validate(first.url) && validate(link.url)) first.url = link.url;
+      return false;
+    }
+    seen.set(link[key], link);
+    return true;
+  });
+}
+
 async function buildPreviewPayloads(links) {
-  return Promise.all(links.map(async (link) => {
+  const candidates = links.map(link => {
     const { url, spoiler } = typeof link === "string" ? { url: link } : link;
+    const token = threadsShareToken(url);
+    // Fragments are client-side only. Keep authority and query checks intact.
+    const share = token && exactThreadsShareUrl(url.split("#", 1)[0]);
+    return { url: share || url, spoiler, token };
+  });
+  const shares = mergeThreadsAliases(candidates, "token", exactThreadsShareUrl);
+  const resolved = await Promise.all(shares.map(async link => {
+    if (!isThreadsUrl(link.url)) return link;
+    const url = await resolveThreadsUrl(link.url);
+    return { ...link, url, code: threadsPostCode(url) };
+  }));
+  // An unresolved hidden share could point to any other Threads post here.
+  const hideThreads = resolved.some(link => link.spoiler && link.token && !link.code);
+  const unique = mergeThreadsAliases(resolved, "code", canonicalizeThreadsPostUrl);
+  return Promise.all(unique.map(async link => {
+    const { url } = link;
+    const spoiler = link.spoiler || (hideThreads && isThreadsUrl(url));
     const payload = await buildPayload(url, spoiler);
     return spoiler ? buildSpoilerPreview(url, payload) : payload;
   }));
