@@ -1,4 +1,4 @@
-const { ContainerBuilder, TextDisplayBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, MessageFlags } = require('discord.js');
+const { ComponentType, ContainerBuilder, TextDisplayBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, MessageFlags } = require('discord.js');
 const { createHash } = require('node:crypto');
 const { fetchTweetMeta } = require('./platforms/twitter');
 const { fetchThreadsMetadata } = require('./probe');
@@ -224,9 +224,24 @@ function threadsEmbedTranslation(text, originalEmbedText) {
   }).join('\n');
 }
 
+// V2 edits replace the entire component tree. Keep both galleries and the
+// optional photo count even for the busy and error states.
+function buttonEdit(message, post, action, content) {
+  const rows = buttons(post, action);
+  if (!hasFlag(message, MessageFlags.IsComponentsV2)) {
+    return { components: rows, allowedMentions: noMentions };
+  }
+  const components = message.components.slice(0, -1);
+  if (content !== undefined) {
+    const lead = components[0];
+    components[0] = { ...(lead.toJSON?.() ?? lead), content };
+  }
+  return { components: [...components, ...rows], allowedMentions: noMentions };
+}
+
 function renderInPlace(message, meta, text, translated, originalEmbedText) {
   const post = toPost(meta);
-  const components = buttons(post, translated ? 'original' : 'translate');
+  const action = translated ? 'original' : 'translate';
   if (isBotCard(message, post)) {
     const [lead, ...rest] = message.embeds;
     const footer = lead.footer.text.split(CARD_MARK)[0];
@@ -236,12 +251,17 @@ function renderInPlace(message, meta, text, translated, originalEmbedText) {
     const embed = EmbedBuilder.from(lead)
       .setDescription(trimDescription(description, translated ? 4000 : SOURCES[post.source].cardLimit))
       .setFooter({ text: translated ? footer + CARD_MARK : footer, iconURL: lead.footer.iconURL || undefined });
-    return { embeds: [embed, ...rest], components, allowedMentions: noMentions };
+    return { embeds: [embed, ...rest], ...buttonEdit(message, post, action) };
   }
-  const base = (message.content || '').split(LINK_MARK)[0];
-  const budget = CONTENT_LIMIT - base.length - LINK_MARK.length;
+  const v2 = hasFlag(message, MessageFlags.IsComponentsV2);
+  const link = v2 ? message.components[0].content : message.content;
+  const base = (link || '').split(LINK_MARK)[0];
+  const hintLength = v2 ? message.components.slice(1).reduce((sum, c) =>
+    sum + (c.type === ComponentType.TextDisplay ? c.content.length : 0), 0) : 0;
+  const budget = CONTENT_LIMIT - hintLength - base.length - LINK_MARK.length;
   const content = translated && budget >= 3 ? base + LINK_MARK + quote(text, budget) : base;
-  return { content, components, allowedMentions: noMentions };
+  if (v2) return buttonEdit(message, post, action, content);
+  return { content, ...buttonEdit(message, post, action) };
 }
 
 function recall(map, key, now) {
@@ -335,9 +355,17 @@ async function updateTranslation(interaction, post, action, deps) {
   // itself turns into a locked 翻譯中… right away (also stops double clicks).
   // 查看原文 needs no model call and stays a plain ack.
   // A spoiler is revealed per viewer. Never edit its public container.
-  const spoiler = hasFlag(interaction.message, MessageFlags.IsComponentsV2);
+  const { message } = interaction;
+  const v2 = hasFlag(message, MessageFlags.IsComponentsV2);
+  const spoiler = v2 && message.components?.some(c => c.type === ComponentType.Container && c.spoiler === true);
+  if (v2 && !spoiler && (message.components?.[0]?.type !== ComponentType.TextDisplay ||
+      message.components.at(-1)?.type !== ComponentType.ActionRow)) {
+    // Never replace an unrecognized V2 layout with just a button.
+    await interaction.reply({ content: '這個翻譯按鈕目前無法使用。', flags: MessageFlags.Ephemeral });
+    return true;
+  }
   if (spoiler) await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-  else if (translated) await interaction.update({ components: buttons(post, 'busy'), allowedMentions: noMentions });
+  else if (translated) await interaction.update(buttonEdit(message, post, 'busy'));
   else await interaction.deferUpdate();
   try {
     // An attachment/link edit must omit both files and attachments entirely.
@@ -361,7 +389,7 @@ async function updateTranslation(interaction, post, action, deps) {
       return true;
     }
     // Only the failure is private: the public preview goes back to how it was.
-    if (translated) await interaction.editReply({ components: buttons(post), allowedMentions: noMentions }).catch(() => {});
+    if (translated) await interaction.editReply(buttonEdit(message, post, 'translate')).catch(() => {});
     await interaction.followUp({ content: '目前無法翻譯，請稍後再試或開啟原文。', flags: MessageFlags.Ephemeral, allowedMentions: noMentions });
   }
   return true;

@@ -139,9 +139,11 @@ async function main() {
   } finally {
     global.fetch = originalFetch;
   }
-  const metadata = { author: "owner", text: "secret || @everyone\n**spoiler**" };
+  const images = Array.from({ length: 12 }, (_, i) => `https://fbcdn.net/${i}.jpg`);
+  const metadata = { author: "owner", text: "secret || @everyone\n**spoiler**", images };
   const threads = await buildSpoilerPreview("https://www.threads.com/share/post", {
-    threadsCard: { canonicalUrl, metadata }, embeds: [{ description: metadata.text }],
+    threadsCard: { canonicalUrl, metadata },
+    embeds: [{ description: metadata.text, image: { url: images[0] } }, { image: { url: images[1] } }],
     components: [row], content: other, fallbackContents: [other],
   });
   assert.equal(threads.threadsCard.spoiler, true);
@@ -151,6 +153,9 @@ async function main() {
   const missed = await resolveOutgoing(threads, message, { renderThreadsCard: async () => null });
   assert.equal(missed.components[0].spoiler, true);
   assert.equal(missed.components[0].components[0].content, "secret \\|\\| @\u200beveryone\n\\*\\*spoiler\\*\\*");
+  const missedGallery = missed.components[0].components.find(c => c.type === ComponentType.MediaGallery);
+  assert.ok(missedGallery && missedGallery.items.length === 2);
+  assert.ok(missedGallery.items.every(i => i.spoiler === true), "fallback spoiler gallery marks every image");
   assert.ok(!("threadsCard" in missed || "content" in missed || "embeds" in missed || "files" in missed));
   for (const failure of [{ code: 50035 }, { code: 40005 }, { status: 413 }]) {
     const sent = [];
@@ -168,10 +173,18 @@ async function main() {
     const [container] = upload.components;
     assert.equal(container.spoiler, true);
     assert.equal(container.components[0].content, `<${canonicalUrl}>`);
-    const [item] = container.components[1].items;
+    const [, png, album, hint, buttons] = container.components;
+    assert.equal(png.type, ComponentType.MediaGallery);
+    assert.equal(png.items.length, 1);
+    const [item] = png.items;
     assert.equal(item.media.url, "attachment://SPOILER_threads.png");
     assert.equal(item.spoiler, true);
-    assert.equal(container.components[2].type, ComponentType.ActionRow);
+    assert.equal(album.type, ComponentType.MediaGallery);
+    assert.deepEqual(album.items.map(i => i.media.url), images.slice(0, require("../src/config").MULTI_IMAGE_PREVIEW_COUNT));
+    assert.ok(album.items.every(i => i.spoiler === true));
+    assert.equal(hint.content, `-# ... 還有 ${images.length - album.items.length} 張`);
+    assert.equal(buttons.type, ComponentType.ActionRow);
+    assert.equal(container.components.length, 5);
     assert.ok(!("content" in upload));
     assert.equal(retry.content, `||<${canonicalUrl}>||`);
     assert.equal(retry.flags, MessageFlags.SuppressEmbeds);

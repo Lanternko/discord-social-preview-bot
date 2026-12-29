@@ -14,18 +14,6 @@ function spoilerLink(url) {
   };
 }
 
-// The attachment, the gallery item and the whole container are all hidden.
-// Keep buttons inside the same container, never beside it.
-function threadsSpoilerContainer(url, rows) {
-  const container = new ContainerBuilder().setSpoiler(true)
-    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`<${url}>`))
-    .addMediaGalleryComponents(new MediaGalleryBuilder().addItems({
-      media: { url: "attachment://SPOILER_threads.png" }, spoiler: true,
-    }));
-  if (rows?.length) container.addActionRowComponents(...rows);
-  return container.toJSON();
-}
-
 // Rebuild from an allowlist. Never carry over public fixer retries, native
 // checks, translation stubs, attachments or embeds outside the container.
 async function buildSpoilerPreview(url, payload, recover = tryRecoverEmbedFromUrls) {
@@ -64,7 +52,7 @@ async function buildSpoilerPreview(url, payload, recover = tryRecoverEmbedFromUr
       new TextDisplayBuilder().setContent(trimDescription(text, 1900)),
     );
     if (media.length) container.addMediaGalleryComponents(
-      new MediaGalleryBuilder().addItems(...media.map(u => ({ media: { url: u } }))),
+      new MediaGalleryBuilder().addItems(...media.map(u => ({ media: { url: u }, spoiler: true }))),
     );
     container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`<${url}>`));
     if (payload.components?.length) container.addActionRowComponents(...payload.components);
@@ -80,4 +68,4 @@ async function buildSpoilerPreview(url, payload, recover = tryRecoverEmbedFromUr
   }
 }
 
-module.exports = { buildSpoilerPreview, spoilerLink, threadsSpoilerContainer };
+module.exports = { buildSpoilerPreview, spoilerLink };

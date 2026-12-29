@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { MessageFlags } = require('discord.js');
+const { ComponentType, ContainerComponent, MessageFlags, MessagePayload, Options } = require('discord.js');
 const { requestTranslation, requestTranslationWithRetry, protectTokens, normalizeTranslationOutput } = require('../src/ai/translation');
 const { selectTranslationRoute, reserveTranslation, translationUsageKey } = require('../src/ai/translation-policy');
 const { isForeignPost, addTranslationButton, preferSelfCards, buildTranslationStub, sendTranslationStubs, renderInPlace, handleTranslationInteraction } = require('../src/translation-preview');
@@ -210,6 +210,7 @@ async function main() {
   assert.equal(JSON.stringify(payload), sourceBefore);
   const hidden = interaction('spoiler-reader');
   hidden.message.flags.has = flag => flag === MessageFlags.IsComponentsV2;
+  hidden.message.components = [{ type: ComponentType.Container, spoiler: true }];
   await handleTranslationInteraction(hidden, client, deps);
   assert.deepEqual(hidden.events.map(event => event[0]), ['deferReply', 'editReply']);
   assert.equal(hidden.events[0][1].flags, MessageFlags.Ephemeral);
@@ -406,13 +407,82 @@ async function main() {
   assert.match(pngClick('check').customId, /:translate:/);
   assert.ok(edits.every(patch => !('attachments' in patch || 'files' in patch)));
   assert.deepEqual(state.attachments, [attachment]);
+
+  // Round-trip through discord.js, including the read-only component classes
+  // received with a button click and the outgoing interaction edit JSON.
+  const images = Array.from({ length: 12 }, (_, i) => `https://fbcdn.net/${i}.jpg?sig=original`);
+  const albumPayload = { ...threadsOut, threadsCard: {
+    canonicalUrl: threadsUrl, metadata: { ...threadsMeta, images },
+  } };
+  const renderOptions = { renderThreadsCard: async () => Buffer.from('fixture') };
+  const album = await resolveOutgoing(albumPayload, {}, renderOptions);
+  assert.equal(album.flags, MessageFlags.IsComponentsV2);
+  assert.equal(album.files[0].name, 'threads.png');
+  const preserved = album.components.slice(1, -1);
+  assert.equal(preserved[0].items[0].media.url, 'attachment://threads.png');
+  assert.equal(preserved[1].items[0].media.url, images[0]);
+  assert.match(preserved[2].content, /還有/);
+  let received = album.components;
+  const target = { client: { options: Options.createDefault() } };
+  function albumClick(user) {
+    const click = interaction(user, 'translate', { message: { id: 'v2-album', content: '', embeds: [] } });
+    click.message.flags = album.flags;
+    click.message.components = new ContainerComponent({ components: received }).components;
+    click.customId = received.at(-1).components[0].custom_id;
+    return click;
+  }
+  function checkEdit(patch, action) {
+    assert.ok(!('files' in patch || 'attachments' in patch || 'content' in patch || 'embeds' in patch));
+    const wire = JSON.parse(JSON.stringify(MessagePayload.create(target, { ...patch }).resolveBody().body));
+    assert.ok(!('attachments' in wire || 'content' in wire || 'embeds' in wire));
+    assert.deepEqual(wire.allowed_mentions, { parse: [], replied_user: false });
+    assert.deepEqual(wire.components.slice(1, -1), preserved);
+    const button = wire.components.at(-1).components[0];
+    assert.equal(button.custom_id, `ttranslate:${action}:${threadsPost.id}`);
+    assert.equal(button.disabled, action === 'busy');
+    received = wire.components;
+    return received[0].content;
+  }
+  for (let round = 0; round < 2; round++) {
+    const click = albumClick('album-reader');
+    const other = albumClick('album-race');
+    await Promise.all([handleTranslationInteraction(click, client, pngDeps),
+      handleTranslationInteraction(other, client, pngDeps)]);
+    assert.deepEqual(other.events.map(e => e[0]), ['reply']);
+    assert.equal(other.events[0][1].flags, MessageFlags.Ephemeral);
+    assert.deepEqual(click.events.map(e => e[0]), ['update', 'editReply']);
+    assert.equal(checkEdit(click.events[0][1], 'busy'), `<${threadsUrl}>`);
+    const text = checkEdit(click.events[1][1], 'original');
+    assert.ok(text.startsWith(`<${threadsUrl}>\n-# 繁體中文翻譯\n> `));
+    assert.ok(text.length + preserved[2].content.length <= 2000);
+    assert.match(text, /\n> (?:👨‍👩‍👧‍👦)+\n> …（太長了，完整內容請開原文）$/u);
+    assert.doesNotMatch(text, /@everyone|https:\/\/example/);
+    const back = albumClick('album-reader');
+    await handleTranslationInteraction(back, client, pngDeps);
+    assert.deepEqual(back.events.map(e => e[0]), ['deferUpdate', 'editReply']);
+    assert.equal(checkEdit(back.events[1][1], 'translate'), `<${threadsUrl}>`);
+  }
+  const failedAlbum = albumClick('failed-album');
+  failedAlbum.guildId = 'uncached-album';
+  await handleTranslationInteraction(failedAlbum, client, {
+    ...pngDeps, requestTranslation: async () => { throw Error('offline'); },
+  });
+  assert.deepEqual(failedAlbum.events.map(e => e[0]), ['update', 'editReply', 'followUp']);
+  checkEdit(failedAlbum.events[0][1], 'busy');
+  assert.equal(checkEdit(failedAlbum.events[1][1], 'translate'), `<${threadsUrl}>`);
+  assert.equal(failedAlbum.events[2][1].flags, MessageFlags.Ephemeral);
+
+  const { buildSpoilerPreview } = require('../src/spoiler-preview');
+  const hiddenAlbum = await resolveOutgoing(await buildSpoilerPreview(threadsUrl, albumPayload), {}, renderOptions);
   const beforeHidden = edits.length;
   const hiddenPng = pngClick('hidden-png');
   hiddenPng.customId = 'ttranslate:translate:some.user/DAbc_12-xy';
-  hiddenPng.message.flags = MessageFlags.IsComponentsV2 | MessageFlags.SuppressEmbeds;
+  hiddenPng.message.flags = hiddenAlbum.flags | MessageFlags.SuppressEmbeds;
+  hiddenPng.message.components = hiddenAlbum.components.map(c => new ContainerComponent(c));
   hiddenPng.editReply = async body => hiddenPng.events.push(['private', body]);
   await handleTranslationInteraction(hiddenPng, client, pngDeps);
   assert.equal(edits.length, beforeHidden);
+  assert.deepEqual(hiddenPng.events.map(e => e[0]), ['deferReply', 'private']);
   assert.equal(hiddenPng.events[0][1].flags, MessageFlags.Ephemeral);
   assert.equal(hiddenPng.events[1][1].components[0].spoiler, true);
   assert.doesNotMatch(JSON.stringify(hiddenPng.events), /@everyone|https:\/\/example/);

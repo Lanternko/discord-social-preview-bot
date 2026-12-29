@@ -6095,6 +6095,26 @@ const ogRaceCases = [
     assert.equal(started, running.length + 1);
   });
 
+  await itAsync("Threads cards fetch only deduplicated avatars, even for quoted photos and replies", async () => {
+    const { loadAvatars, selectPosts } = require("../src/threads-card");
+    const realFetch = global.fetch;
+    const avatarUrl = "https://fbcdn.net/avatar.jpg";
+    const requests = [];
+    try {
+      global.fetch = async url => { requests.push(String(url)); return new Response(null, { status: 404 }); };
+      const rows = selectPosts({
+        avatarUrl, images: ["https://fbcdn.net/target.jpg"],
+        quotedPost: { avatarUrl, images: ["https://fbcdn.net/quote.jpg"] },
+        ancestors: [{ avatarUrl, images: ["https://fbcdn.net/root.jpg"] }],
+      });
+      const avatars = await loadAvatars(rows, AbortSignal.timeout(5000));
+      assert.deepEqual(requests, [avatarUrl]);
+      assert.deepEqual([...avatars], [[avatarUrl, null]]);
+    } finally {
+      global.fetch = realFetch;
+    }
+  });
+
   await itAsync("Threads card checks every redirect, byte cap, raster signature and decoded size", async () => {
     const { downloadImage } = require("../src/threads-card");
     const sharp = require("sharp");

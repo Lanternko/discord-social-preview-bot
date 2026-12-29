@@ -6,9 +6,9 @@ Top-level dispatcher: [src/preview.js](../src/preview.js). Per-platform builders
 
 [extractPreviewLinks](../src/url-routing.js) 先正規化網址，同一則訊息的相同網址優先防雷。從 [preview.js](../src/preview.js) 追到 [buildSpoilerPreview](../src/spoiler-preview.js) 和 [sendPreviews](../src/discord-io.js)。整張卡都要遮住，無法建卡時只貼防雷連結。[翻譯](../src/translation-preview.js) 的防雷結果僅供點擊者查看，不得更新公開卡片。用 `npm run test:routing` 和 `npm run test:translation` 驗證混貼、降級和私密回覆。
 
-Threads 圖卡的「翻譯成繁體中文」會在原文連結下方加入引用。「查看原文」直接移除譯文。忙碌、成功、還原、失敗四種編輯都不帶 `files` 或 `attachments`，讓 Discord 保留原附件。同一則訊息一次只接受一次操作，按鈕 ID 超過 100 字元時不建立按鈕。譯文按完整字素截斷，計入換行、Markdown 跳脫和引言符號後整則最多 2000 字元。
+Threads 公開圖卡的「翻譯成繁體中文」會在原文連結下方加入引用。「查看原文」直接移除譯文。一般訊息編輯 `content`，有附圖的 V2 訊息只改第一個 `TextDisplay` 與末尾按鈕，送回完整元件列表以保留兩個相簿和剩餘張數。忙碌、成功、還原、失敗四種編輯都不帶 `files` 或 `attachments`，讓 Discord 保留原附件。同一則訊息一次只接受一次操作，按鈕 ID 超過 100 字元時不建立按鈕。譯文按完整字素截斷，連結、換行、Markdown 跳脫、引言符號和張數提示合計最多 2000 字元。
 
-防雷圖卡把原文連結、引用 `attachment://SPOILER_threads.png` 的防雷媒體項目與按鈕放在同一個防雷 V2 容器內。渲染失敗保留原防雷容器。Discord 拒收附件或容器（413、40005、50035）時只重送防雷連結。防雷翻譯在只給點擊者看的回覆中再加一層防雷容器，公開訊息保持原狀。
+公開與防雷圖卡都可能使用 `IsComponentsV2`。翻譯以外層 `Container` 的 `spoiler: true` 辨識防雷訊息。防雷圖卡把原文連結、`attachment://SPOILER_threads.png`、原圖相簿、張數提示與按鈕放在同一個防雷容器內。圖卡與每張原圖都另設 `spoiler: true`。渲染失敗保留原防雷容器。Discord 拒收附件或容器（413、40005、50035）時只重送防雷連結。防雷翻譯在只給點擊者看的回覆中再加一層防雷容器，公開訊息保持原狀。
 
 ## Threads
 
@@ -20,9 +20,14 @@ Threads 的 `/share/<token>` 會由 [src/threads-url.js](../src/threads-url.js) 
 
 [Threads 路由](../src/platforms/threads.js) 先依下表建好原預覽，再為有正式貼文網址的純文字、引用、回覆、單圖和一般多圖附上 `threadsCard`。有影片網址或影片計數、圖影混合、全景候選、登入牆、空殼與 viewer 降級都沿用原路徑。GraphQL 保留每層作者、頭像、驗證、時間、正文、圖片尺寸與互動數，引用只取一層。資料中的零與缺值分開保留，畫面只顯示正數。
 
-[送出前](../src/discord-io.js) 檢查 `AttachFiles` 權限和上傳上限。[渲染器](../src/threads-card.js) 預設寬 400 CSS px，正文 17 px，輸出寬 1360 px。回覆優先保留首篇與目標，空間足夠才加直接父文。單圖保留全幅，多圖排雙欄，超過四張在第四格標示剩餘張數。成功時只送 `<原文網址>`、`threads.png` 和適用的翻譯按鈕，禁止自動展開與提及。缺附件權限、超過上限、排隊過久、渲染或主要圖片失敗就用原預覽。附件被 413 或 40005 拒絕只重送一次原預覽，網路結果不明時不重送。
+[送出前](../src/discord-io.js) 檢查 `AttachFiles` 權限和上傳上限。[渲染器](../src/threads-card.js) 預設寬 400 CSS px，正文 17 px，輸出寬 1360 px。回覆優先保留首篇與目標，空間足夠才加直接父文。PNG 只畫頭像、作者資訊、內文、引用、回覆脈絡與互動數。公開預覽依附圖分兩種排法，兩者都停用提及，原文網址以角括號避免自動展開。
 
-Node 僅從 HTTPS 的 `cdninstagram.com`、`fbcdn.net` 或其子網域下載，每次轉址重新驗證。每張上限 5 MiB、1600 萬像素，只接受 JPEG、PNG 和 WebP 靜態點陣圖。解碼後重新編碼，離線 Chromium 僅讀取內嵌圖片和本機字型，禁用 Service Worker。頭像失效顯示帳號首字。設定見[環境變數](env.md)。
+- 沒有附圖時送 `<原文網址>`、`threads.png` 附件和適用的翻譯按鈕。
+- 有附圖時送一則 Components V2 訊息。原文連結下方的第一個 `MediaGallery` 只放 `attachment://threads.png`，第二個相簿放可逐張點開的 HTTPS 原圖。優先選目標貼文的相簿，沒有圖才依序找引用、直接上文與首篇，各層先看該篇再看其引用。只取一組相簿，最多顯示 `MULTI_IMAGE_PREVIEW_COUNT` 張（預設 3，上限 10）。其餘張數在相簿下方標示，翻譯按鈕放最下方。
+
+缺附件權限、超過上限、排隊過久或渲染失敗就用原預覽。公開附件被 413 或 40005 拒絕、公開 V2 元件被 50035 拒絕時，只重送一次原 embed 或相簿。網路結果不明時不重送。
+
+渲染器只下載頭像，貼文原圖由 Discord 載入。頭像只接受 HTTPS 的 `cdninstagram.com`、`fbcdn.net` 或其子網域，每次轉址重新驗證。每張上限 5 MiB、1600 萬像素，只接受 JPEG、PNG 和 WebP 靜態點陣圖。解碼後重新編碼，離線 Chromium 僅讀取內嵌圖片和本機字型，禁用 Service Worker。頭像失效顯示帳號首字。設定見[環境變數](env.md)。
 
 ### 原預覽與降級順序
 

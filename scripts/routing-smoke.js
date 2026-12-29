@@ -459,12 +459,13 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
 
   console.log("buildThreadsPayload — branch coverage");
 
-  await it("Threads: render raw text or complete media, keeping the legacy fallback", async () => {
-    const { MessageFlags, PermissionsBitField } = require("discord.js");
+  await it("Threads: bare text PNG or separate V2 photo gallery, keeping the legacy fallback", async () => {
+    const { ComponentType, MessageFlags, MessagePayload, Options, PermissionsBitField } = require("discord.js");
+    const { MULTI_IMAGE_PREVIEW_COUNT } = require("../src/config");
     const message = { inGuild: () => true, guild: { members: { me: {} } },
       channel: { permissionsFor: () => ({ has: () => true }) } };
     const png = Buffer.from("png");
-    for (const count of [0, 1, 5]) {
+    for (const count of [0, 1, 2, 12]) {
       const images = Array.from({ length: count }, (_, i) => `https://fbcdn.net/${i}.jpg`);
       _mockThreadsMetadata = {
         ...apiText, image: images[0], images, imageCount: count,
@@ -477,8 +478,27 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
       let renders = 0;
       const options = { renderThreadsCard: async meta => { renders++; assert.equal(meta.text, apiText.postText); return png; } };
       const body = await resolveOutgoing(payload, message, options);
-      assert.equal(body.flags, MessageFlags.SuppressEmbeds);
-      assert.equal(body.content, `<${THREADS_URL}>`);
+      if (!count) {
+        assert.equal(body.flags, MessageFlags.SuppressEmbeds);
+        assert.equal(body.content, `<${THREADS_URL}>`);
+      } else {
+        const target = { client: { options: Options.createDefault() } };
+        const wire = await MessagePayload.create(target, { ...body }).resolveBody().resolveFiles();
+        assert.equal(wire.body.flags, MessageFlags.IsComponentsV2);
+        assert.equal(wire.body.content, undefined);
+        assert.equal(wire.body.embeds, undefined);
+        assert.deepEqual(wire.files.map(file => file.name), ["threads.png"]);
+        const [link, card, album, hint] = wire.body.components;
+        assert.equal(link.type, ComponentType.TextDisplay);
+        assert.equal(link.content, `<${THREADS_URL}>`);
+        assert.equal(card.type, ComponentType.MediaGallery);
+        assert.deepEqual(card.items.map(i => i.media.url), ["attachment://threads.png"]);
+        assert.equal(album.type, ComponentType.MediaGallery);
+        assert.deepEqual(album.items.map(i => i.media.url), images.slice(0, MULTI_IMAGE_PREVIEW_COUNT));
+        assert.ok(![...card.items, ...album.items].some(i => i.spoiler));
+        const remaining = count - album.items.length;
+        assert.equal(hint?.content, remaining ? `-# ... 還有 ${remaining} 張` : undefined);
+      }
       assert.equal(body.files[0].attachment, png);
       assert.equal(body.files[0].name, "threads.png");
       assert.deepEqual(body.allowedMentions, { parse: [], repliedUser: false });
@@ -502,7 +522,7 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
     }
   });
 
-  await it("Threads: the DOM supplement does not duplicate the quoted image on the PNG", async () => {
+  await it("Threads: one gallery prefers the target, then its quote, then reply context", async () => {
     const image = "https://fbcdn.net/quoted.jpg";
     _mockThreadsMetadata = {
       ...apiText, mediaFromProbe: true, image, images: [image], imageCount: 1,
@@ -513,6 +533,18 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
     assert.deepEqual(payload.threadsCard.metadata.images, []);
     assert.equal(payload.threadsCard.metadata.quotedPost.images.length, 1);
     assert.equal(payload.embeds[0].data.image.url, image);
+    const album = async payload => {
+      const body = await resolveOutgoing(payload, {}, { renderThreadsCard: async () => Buffer.from("png") });
+      return body.components[2].items.map(i => i.media.url);
+    };
+    assert.deepEqual(await album(payload), [image + "?signature=example"]);
+    const root = { author: "root", images: ["https://fbcdn.net/root.jpg"] };
+    _mockThreadsMetadata = { ...apiText, ancestors: [root] };
+    assert.deepEqual(await album(await buildThreadsPayload(THREADS_URL)), root.images);
+    const own = "https://fbcdn.net/own.jpg";
+    _mockThreadsMetadata = { ..._mockThreadsMetadata, image: own, images: [own], imageCount: 1,
+      twitterCard: "summary_large_image", quotedPost: { images: [image] } };
+    assert.deepEqual(await album(await buildThreadsPayload(THREADS_URL)), [own]);
   });
 
   await it("Threads: render miss and 413 both escape external Markdown, preserving reply structure", async () => {
@@ -550,11 +582,11 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
     assert.equal(fallback.embeds[0].data.description, "\\*\\*hello\\*\\* \\|\\| @\u200beveryone");
   });
 
-  await it("Threads: 413 / 40005 retry only the original album, never retry network failures", async () => {
+  await it("Threads: 413 / 40005 / V2 rejection retry only the original album, never retry network failures", async () => {
     const images = ["https://fbcdn.net/1.jpg", "https://fbcdn.net/2.jpg"];
     _mockThreadsMetadata = { ...apiText, image: images[0], images, imageCount: 2, twitterCard: "summary_large_image" };
     const payload = await buildThreadsPayload(THREADS_URL);
-    for (const error of [{ status: 413 }, { code: 40005 }, { code: "ECONNRESET" }]) {
+    for (const error of [{ status: 413 }, { code: 40005 }, { code: 50035 }, { code: "ECONNRESET" }]) {
       const attempts = [];
       let renders = 0;
       const send = async body => { attempts.push(body); if (attempts.length === 1) throw error; return {}; };

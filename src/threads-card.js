@@ -45,7 +45,7 @@ function rasterType(bytes) {
   return null;
 }
 
-async function downloadImage(source, signal, avatar = false) {
+async function downloadImage(source, signal) {
   let url = new URL(source);
   for (let hop = 0; hop <= 3; hop++) {
     signal.throwIfAborted();
@@ -68,9 +68,8 @@ async function downloadImage(source, signal, avatar = false) {
     const meta = await decoder.metadata();
     if (meta.format !== type || meta.pages > 1) throw new Error("Unsupported Threads image");
     signal.throwIfAborted();
-    const size = avatar ? 160 : 1360;
     const image = await decoder.autoOrient()
-      .resize(size, size, { fit: "inside", withoutEnlargement: true })
+      .resize(160, 160, { fit: "inside", withoutEnlargement: true })
       .webp({ quality: 92 }).toBuffer();
     signal.throwIfAborted();
     return "data:image/webp;base64," + image.toString("base64");
@@ -104,26 +103,24 @@ function selectPosts(target) {
   return rows;
 }
 
-async function loadImages(rows, signal) {
+async function loadAvatars(rows, signal) {
   const assets = new Map();
   for (const { post } of rows) {
     for (const item of [post, post.quotedPost].filter(Boolean)) {
       if (item.video || item.videoCount) throw new Error("Keep Threads video preview");
-      if (item.avatarUrl && !assets.has(item.avatarUrl)) assets.set(item.avatarUrl, true);
-      for (const url of item.images?.slice(0, 4) || []) assets.set(url, false);
+      if (item.avatarUrl) assets.set(item.avatarUrl, null);
     }
   }
-  const queue = [...assets];
+  const queue = [...assets.keys()];
   async function worker() {
     while (queue.length) {
       signal.throwIfAborted();
-      const [url, avatar] = queue.shift();
+      const url = queue.shift();
       try {
-        const deadline = AbortSignal.any([signal, AbortSignal.timeout(avatar ? 1800 : 3500)]);
-        assets.set(url, await downloadImage(url, deadline, avatar));
+        const deadline = AbortSignal.any([signal, AbortSignal.timeout(1800)]);
+        assets.set(url, await downloadImage(url, deadline));
       } catch (error) {
-        if (!avatar || signal.aborted) throw error;
-        assets.set(url, null);
+        if (signal.aborted) throw error;
       }
     }
   }
@@ -160,16 +157,11 @@ function postHtml(post, assets, nowSec, quoted = false) {
   const avatar = assets.get(post.avatarUrl);
   const initial = Array.from(post.author || "")[0] || "";
   const face = `<div class="avatar">${avatar ? `<img src="${avatar}">` : escapeText(initial)}</div>`;
-  const images = post.images || [];
-  const total = Math.max(images.length, post.imageCount || 0);
-  const media = images.slice(0, 4).map((url, i) =>
-    `<div><img src="${assets.get(url)}">${i === 3 && total > 4 ? `<b>+${total - 4}</b>` : ""}</div>`,
-  ).join("");
   const quote = !quoted && post.quotedPost ? postHtml(post.quotedPost, assets, nowSec, true) : "";
   const body = `<header>${quoted ? face : ""}<strong>${escapeText(post.author)}</strong>
     ${post.verified === true ? verifiedIcon : ""}<time>${formatTime(post.takenAt, nowSec)}</time></header>
     ${post.text ? `<div class="text" dir="auto">${escapeText(post.text)}</div>` : ""}
-    ${media ? `<div class="media">${media}</div>` : ""}${quote}${interactions(post)}`;
+    ${quote}${interactions(post)}`;
   return quoted ? `<aside>${body}</aside>` : `<div class="rail">${face}</div><section>${body}</section>`;
 }
 
@@ -208,15 +200,7 @@ function documentHtml(rows, assets, nowSec, layout) {
         margin-top:14px; color:#c9c9c9; font-size:14px; line-height:1.2; flex-wrap:wrap; row-gap:4px }
       .stats span { display:flex; align-items:center; gap:5px }
       .stats svg { width:21px; height:21px }
-      .media { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:3px; margin-top:10px;
-        border-radius:12px; overflow:hidden }
-      .media div { position:relative; height:140px }
-      .media div:only-child { grid-column:1/-1; height:auto }
-      .media div:only-child img { width:auto; max-width:100%; height:auto; max-height:300px; margin:auto; border-radius:12px; object-fit:contain }
       .compact article:not(:last-child) .text, .compact aside .text { -webkit-line-clamp:3 }
-      .compact .media div:not(:only-child) { height:95px }
-      .compact .media div:only-child img { max-height:180px }
-      .media b { position:absolute; inset:0; display:grid; place-items:center; background:#0008; font-size:1.4em }
     </style></head><body><main>${rows.map(({ post, optional, skipped, missingRoot }) =>
       `<article class="${optional ? "parent" : missingRoot ? "missing-root" : ""}" data-skipped="${skipped === null ? "unknown" : skipped || 0}">${postHtml(post, assets, nowSec)}</article>`,
     ).join("")}</main></body></html>`;
@@ -322,7 +306,7 @@ function releaseSlot() {
 async function renderPng(metadata, { preset, nowSec, signal }) {
   const layout = layouts[preset];
   const rows = selectPosts(metadata);
-  const [browser, assets] = await Promise.all([browserForCard(), loadImages(rows, signal)]);
+  const [browser, assets] = await Promise.all([browserForCard(), loadAvatars(rows, signal)]);
   signal.throwIfAborted();
   const context = await browser.newContext({
     viewport: { width: layout.width, height: 800 }, deviceScaleFactor: layout.scale,
@@ -341,7 +325,7 @@ async function renderPng(metadata, { preset, nowSec, signal }) {
   }
 }
 
-// Queue time, image downloads, browser startup, decode and capture share one
+// Queue time, avatar downloads, browser startup, decode and capture share one
 // budget. Even if a renderer ignores cancellation, its late PNG is discarded.
 async function renderThreadsCard(metadata, {
   preset = "mobile400", nowSec = Math.floor(Date.now() / 1000),
@@ -371,5 +355,5 @@ async function renderThreadsCard(metadata, {
 }
 
 module.exports = {
-  renderThreadsCard, closeThreadsCardBrowser, formatCount, formatTime, selectPosts, downloadImage,
+  renderThreadsCard, closeThreadsCardBrowser, formatCount, formatTime, selectPosts, downloadImage, loadAvatars,
 };
