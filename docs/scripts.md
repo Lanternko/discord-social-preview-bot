@@ -16,11 +16,17 @@ npm run test:pure   # scripts/smoke.js
 npm run test:routing # scripts/routing-smoke.js + scripts/smoke-spoiler.js
 npm run test:circuit # scripts/smoke-ai-circuit.js
 npm run test:voice   # scripts/smoke-voice.js
+npm run test:browser # scripts/smoke-browser-pool.js
+npm run test:persona # scripts/eval-persona.js
 npm run test:skills  # scripts/smoke-skills.js
 npm run test:translation # scripts/smoke-translation.js
 npm run test:repost  # scripts/smoke-repost.js
 npm run test:video   # scripts/smoke-video.js
 ```
+
+## 人格檢查
+
+`node scripts/eval-persona.js` 離線檢查固定模板大小、原創範例、語氣規則及 22 題情境覆蓋。token 以 UTF-8 位元組數除以 3 向上取整，僅供版本比較。選用 `--blind 新目錄` 才會對至少兩個已設定的模型送出合成題目並產生費用，每題隨機排列回答，分別寫入 `review.jsonl` 和 `key.jsonl`。先評回答，再用對照檔查模型和失格標記。
 
 ## scripts/smoke.js — pure functions
 

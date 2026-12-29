@@ -23,19 +23,18 @@ process.env.NATIVE_EMBED_WAIT_MS = "30";
 // Pre-require the modules whose exports we need to override, then poke their
 // cached exports so downstream requires see the mocks.
 const probeModulePath = require.resolve("../src/probe");
-// Keep a real metadata pipeline with deterministic GraphQL + subprocess I/O.
-const childProcess = require("node:child_process");
-const realExecFile = childProcess.execFile;
+// Keep the real metadata pipeline, mocking only the browser and page reader.
 let metadataProbeMock = null;
-const { promisify } = require("node:util");
-const realExecFileAsync = promisify(realExecFile);
-childProcess.execFile = (...args) => realExecFile(...args);
-childProcess.execFile[promisify.custom] = async (...args) => {
-  if (!metadataProbeMock) return realExecFileAsync(...args);
-  metadataProbeMock.calls += 1;
-  assert.equal(args[1][1], metadataProbeMock.url);
+const pool = require("../src/browser-pool");
+const reader = require("../src/threads-probe.cjs");
+const realPool = pool.withBrowserContext;
+const realReader = reader.probePage;
+pool.withBrowserContext = (opts, job) => job({});
+reader.probePage = async (context, url) => {
+  metadataProbeMock.calls++;
+  assert.equal(url, metadataProbeMock.url);
   if (metadataProbeMock.error) throw metadataProbeMock.error;
-  return { stdout: JSON.stringify(metadataProbeMock.result), stderr: "" };
+  return metadataProbeMock.result;
 };
 const graphqlModule = require("../src/threads-graphql");
 const realGraphqlFetch = graphqlModule.fetchThreadsGraphqlMetadata;
@@ -43,7 +42,8 @@ let metadataGraphqlMock = null;
 graphqlModule.fetchThreadsGraphqlMetadata = async (...args) =>
   metadataGraphqlMock ? metadataGraphqlMock.result : realGraphqlFetch(...args);
 const actualFetchThreadsMetadata = require(probeModulePath).fetchThreadsMetadata;
-childProcess.execFile = realExecFile;
+pool.withBrowserContext = realPool;
+reader.probePage = realReader;
 graphqlModule.fetchThreadsGraphqlMetadata = realGraphqlFetch;
 let _mockThreadsMetadata = null;
 let _mockPageMetadata = null;

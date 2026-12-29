@@ -14,19 +14,15 @@ const {
 } = require("./config");
 const { t } = require("./system-text");
 
+const { withBrowserContext } = require("./browser-pool");
+const { contextOptions, probePage } = require("./threads-probe.cjs");
 const execFileAsync = promisify(execFile);
+const customProbe = THREADS_PROBE_SCRIPT !== require.resolve("./threads-probe.cjs") ||
+  THREADS_PROBE_NODE !== process.execPath;
+const probeSource = customProbe ? "playwright-subprocess" : "playwright-pool";
 
-// Every probe is a full chromium. Unbounded, a busy channel starts a dozen at
-// once and they starve each other's rendering — the page then reports zero
-// media because the DOM hasn't been laid out yet, and a video post degrades to
-// a still cover frame. Queue instead of racing: waiting a beat for a slot is
-// cheaper than a probe that returns wrong metadata.
-//
-// But the queue must never be the thing that makes a preview late. A probe can
-// take THREADS_PROBE_TIMEOUT_MS, so an unbounded queue would put the 12th link
-// in a burst minutes behind. Waiting past THREADS_PROBE_QUEUE_TIMEOUT_MS runs
-// the probe anyway: under a flood we degrade to the old free-for-all (fast,
-// occasionally wrong) rather than to a preview nobody is still looking at.
+// Keep the per-probe admission limit in addition to the browser-wide cap.
+// Saturated probes fall back to the existing fixer path after the queue wait.
 let activeProbes = 0;
 const probeWaiters = new Set();
 
@@ -46,20 +42,13 @@ async function acquireProbeSlot() {
     probeWaiters.add(waiter);
   });
 
-  if (!admitted) {
-    console.warn(
-      `[probe] queue wait exceeded ${THREADS_PROBE_QUEUE_TIMEOUT_MS}ms (active=${activeProbes}) — running over the cap`,
-    );
-  }
-  activeProbes += 1;
+  if (!admitted) throw new Error("probe queue timed out");
 }
 
 function releaseProbeSlot() {
-  activeProbes -= 1;
-  // Hand the slot to the next waiter; `activeProbes` is re-incremented by the
-  // waiter itself, so a timed-out waiter that already left can't double-count.
   const next = probeWaiters.values().next().value;
   if (next) next(true);
+  else activeProbes--;
 }
 
 const threadsMetadataCache = new Map();
@@ -73,27 +62,30 @@ function cleanupThreadsMetadataCache() {
   }
 }
 
-// cookies: Playwright addCookies entries for a logged-in fetch. They ride in
-// the child's env rather than argv so a session token never shows up in `ps`.
 async function runProbe(url, { cookies } = {}) {
   await acquireProbeSlot();
-  let stdout;
-  let stderr;
   try {
-    ({ stdout, stderr } = await execFileAsync(
-      THREADS_PROBE_NODE,
-      [THREADS_PROBE_SCRIPT, url],
-      {
-        timeout: THREADS_PROBE_TIMEOUT_MS,
-        maxBuffer: 1024 * 1024,
-        env: cookies?.length
-          ? { ...process.env, PROBE_COOKIES: JSON.stringify(cookies) }
-          : process.env,
-      },
-    ));
+    if (customProbe) return await runCustomProbe(url, cookies);
+    const signal = AbortSignal.timeout(THREADS_PROBE_TIMEOUT_MS);
+    return await withBrowserContext(contextOptions, context => probePage(context, url, cookies), { signal });
   } finally {
     releaseProbeSlot();
   }
+}
+
+// Compatibility for explicit external runners. Never put cookies on argv.
+async function runCustomProbe(url, cookies) {
+  const { stdout, stderr } = await execFileAsync(
+    THREADS_PROBE_NODE,
+    [THREADS_PROBE_SCRIPT, url],
+    {
+      timeout: THREADS_PROBE_TIMEOUT_MS,
+      maxBuffer: 1024 * 1024,
+      env: cookies?.length
+        ? { ...process.env, PROBE_COOKIES: JSON.stringify(cookies) }
+        : process.env,
+    },
+  );
   if (stderr && stderr.trim()) {
     console.warn(`[probe] stderr ${url}: ${stderr.trim()}`);
   }
@@ -243,7 +235,7 @@ async function fetchThreadsMetadataViaProbe(url) {
 
   logThreadsMetadata(
     metadata,
-    "playwright-subprocess",
+    probeSource,
     ` metaTags=${metadata.metaTagCount}`,
   );
   return normalizeThreadsMetadata(metadata);

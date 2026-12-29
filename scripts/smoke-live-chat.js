@@ -33,10 +33,12 @@ async function test() {
   const { recordMessage } = load("familiarity");
   const { setGuildTier } = load("tier-store");
   const prompts = [];
-  let duringGeneration;
+  let duringGeneration, reasoning;
   let answer = "我選海鹽口味 [反應:👍] [貼圖:微笑]";
   global.fetch = async (_, opts) => {
-    prompts.push(JSON.parse(opts.body).messages);
+    const body = JSON.parse(opts.body);
+    reasoning = body.reasoning_effort;
+    prompts.push(body.messages);
     duringGeneration?.();
     return Response.json({ choices: [{ message: { content: answer }, finish_reason: "stop" }] });
   };
@@ -230,6 +232,51 @@ async function test() {
     assert.ok(prompt().includes(tag), tag);
   }
   assert.deepEqual(permissionCalls, [], "tagging someone does not force a permission refresh");
+  // The previous reply is also in the Discord fetch. Its full pair stays in
+  // history and is not duplicated when the mutable scene changes.
+  rows = [sent, line("3", "剛才還在下雨")];
+  await run("1", "<@99> 現在呢");
+  const previous = prompts.at(-1);
+  assert.equal(previous[0].role, "system");
+  assert.doesNotMatch(previous[0].content, /發言者記號|群組摘要記號|熟悉度記號|下雨/);
+  assert.equal(previous[1].content, "最近接話");
+  assert.equal(previous[2].role, "assistant");
+  assert.equal(previous[4].content, answer);
+  assert.doesNotMatch(scene(), /這件事聽起來不錯/);
+  profiles.getUserProfile("g", "1").profile = "改變的發言者";
+  guilds.getGuildProfile("g").profile = "改變的摘要";
+  recordMessage("g", "7", "新增的群友");
+  rows = [line("3", "出太陽了")];
+  await run("1", "<@99> 後來呢");
+  assert.equal(JSON.stringify(prompts.at(-1).slice(0, 5)), JSON.stringify(previous.slice(0, 5)));
+  assert.match(prompts.at(-1)[5].content, /現在呢/);
+  assert.equal(prompts.at(-1)[6].role, "assistant");
+  const mutable = prompts.at(-1).slice(7, -1).map(m => m.content).join("\n");
+  for (const tag of ["改變的發言者", "改變的摘要", "新增的群友", "出太陽了"]) assert.ok(mutable.includes(tag), tag);
+  assert.match(prompts.at(-1).at(-1).content, /後來呢/);
+
+  assert.equal(reasoning, "low");
+  await inspect("1", "請深入分析這個問題");
+  assert.equal(reasoning, "high");
+
+  const beforeImitation = fetches;
+  rows = [line("2", "甲的範例"), line("3", "乙的範例")];
+  await inspect("1", "模仿兩個人的語氣", { mentions: {
+    users: new Map([["2", { id: "2", username: "小明" }], ["3", { id: "3", username: "小美" }]]),
+  } });
+  assert.equal(fetches, beforeImitation + 1);
+  const imitation = prompts.at(-1).find(m => m.content.includes("## 模仿對象參考"));
+  assert.match(imitation.content, /小明[\s\S]*甲的範例[\s\S]*小美[\s\S]*乙的範例/);
+  rows = [line("3", "此刻的主題")];
+  await inspect("1", "這個呢", {
+    reference: { messageId: "concurrent" },
+    fetchReference: async () => {
+      await Promise.resolve();
+      assert.equal(fetches, beforeImitation + 2);
+      return line("2", "平行讀取引文");
+    },
+  });
+  assert.match(prompt(), /平行讀取引文/);
   await run("1", "<@99> <@2> 你還記得我們上次聊過的露營嗎");
   assert.deepEqual(permissionCalls.splice(0), [
     ["channel", channel.id, true], ["member", "1", true], ["bot", true],
@@ -281,6 +328,8 @@ async function test() {
   rows = [];
   await run("5", "<@&88> 你有哪些指令");
   assert.match(prompt(), /【說明書模式】/);
+  assert.doesNotMatch(prompts.at(-1)[0].content, /<這個伺服器的現況>/);
+  assert.ok(prompts.at(-1).slice(1, -1).some(m => m.content.includes("<這個伺服器的現況>")));
   const before = turns().length;
   await run("5", "<@99> 送出途中停用", {
     reply: async ({ content }) => {

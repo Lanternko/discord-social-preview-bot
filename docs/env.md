@@ -4,6 +4,7 @@
 
 | Variable | Default | Notes |
 |---|---|---|
+| `VOICE_ENABLED` | `false` | 啟用才載入日文語音供應商、修稿及 TTS。休眠時指令只回升級提示 |
 | `TTS_SERVER_URL` | `http://127.0.0.1:8055` | Shared Arale Irodori `/tts` and `/warmup` (one process, both voices) |
 | `TTS_REQUEST_TIMEOUT_MS` | `60000` | Per-request timeout, including a cold model start |
 | `TTS_DEFAULT_REF_ID` | `xibao` | Must stay `xibao` on the shared server, or mood lookup would pick Arale's SI |
@@ -36,9 +37,12 @@
 | `THREADS_GRAPHQL_APP_ID` | `238260118697367` | `X-Ig-App-Id`，Threads web 的固定值 |
 | `THREADS_GRAPHQL_LSD` | `hgmSkqDnLNFckqa7t1vJdn` | `X-Fb-Lsd` token。未登入請求不驗這個值，只要求存在且與 body 的 `lsd` 一致 |
 | `THREADS_GRAPHQL_TIMEOUT_MS` | `6000` | 單次 GraphQL 請求逾時。超時＝miss，退回 probe |
-| `THREADS_PROBE_TIMEOUT_MS` | `15000` | Per-URL subprocess timeout。必須容得下 goto(8s) + meta settle(1.5s) + media poll(2.5s) |
-| `THREADS_PROBE_MAX_CONCURRENT` | `3` | 同時執行的 probe 子行程（每個都是一整顆 chromium）。滿了就排隊，不是失敗。無上限時彼此搶 CPU → 頁面還沒 layout 就讀取 → 影片被當成沒有 |
-| `THREADS_PROBE_QUEUE_TIMEOUT_MS` | `8000` | 排隊等位子的上限，超過就無視上限直接跑。避免爆量時預覽遲到好幾分鐘 —— 寧可退化成舊的搶 CPU 行為，也不要一個沒人在看的預覽 |
+| `BROWSER_POOL_IDLE_MS` | `60000` | 最後一個任務結束至關閉共用 Chromium 的閒置時間 |
+| `BROWSER_POOL_MAX_CONCURRENT` | `4` | 頁面探測與圖卡合計可同時使用的獨立瀏覽器環境數 |
+| `THREADS_PROBE_TIMEOUT_MS` | `15000` | 探測取得名額後的期限，含共用池等待、導覽及頁面解析 |
+| `THREADS_PROBE_MAX_CONCURRENT` | `3` | 同時執行的頁面探測上限 |
+| `THREADS_PROBE_QUEUE_TIMEOUT_MS` | `8000` | 等待探測名額的上限，逾時走原有降級流程 |
+| `THREADS_PROBE_NODE`、`THREADS_PROBE_SCRIPT` | 目前 Node、內建解析器 | 自訂執行檔或腳本時保留子程序模式 |
 | `THREADS_METADATA_CACHE_TTL_MS` | `600000` | 10 min Threads metadata cache |
 | `EMBED_CHECK_DELAY_MS` | `5000` | Wait before checking if URL embed unfurled |
 | `MULTI_IMAGE_PREVIEW_COUNT` | `3` | Threads 多圖 carousel 顯示前 N 張。被截斷時最後一個 embed 的 description 追加 `... 還有 N 張` 提示。clamp 上限 10（Discord 硬上限） |
@@ -119,7 +123,10 @@
 | `GLM_BASE_URL` | `https://ai-gateway.vercel.sh/v1/chat/completions` | OpenAI 相容端點 |
 | `GLM_TIMEOUT_MS` | `12000` | 故意比 DeepSeek 短：卡住就交給 DeepSeek，不讓人等 25 秒 |
 | `GLM_HEDGE_MS` | `6000` | GLM 這麼久沒回就同時打下一層，先回的贏；`0` 關閉 |
-| `GLM_REASONING_EFFORT` | `high` | 盲測時的設定；空字串 = API 預設 |
+| `GLM_REASONING_EFFORT` | `low` | GLM 獨立推理強度，空字串沿用 API 預設 |
+| `GLM_REASONING_HEADROOM` | `512` | GLM 獨立推理額度，可設為 0 |
+| `DEEPSEEK_CHAT_REASONING_EFFORT` | `low` | 全方案一般聊天，含白名單與自帶金鑰。直接重試關閉思考 |
+| `AI_CHAIN_DEADLINE_MS` | `45000` | 一般模型鏈的總期限，含對沖與備援，長篇故事和每日回顧另計 |
 | `AI_TIMEOUT_MS` | `8000` | Per-call API timeout. Reads legacy `GEMINI_TIMEOUT_MS` if unset |
 | `DEEPSEEK_CHAT_TIMEOUT_MS` | `40000` | @ 聊天鏈裡 DeepSeek 那幾層的逾時（owner flash/pro、guild key）。flash 慢的那幾則是在想（1500～4750 reasoning tokens、~190 tok/s），`AI_TIMEOUT_MS` 25 s 會在快寫完時砍掉。故事技能再拉到 60 s（`STORY_CHAT_DEEPSEEK_TIMEOUT_MS`，寫在 story.js）；等待期間有「正在輸入」提示 |
 | `RECAP_KIMI_TIMEOUT_MS` | `45000` | Daily-recap-only Kimi timeout; interactive replies still use `AI_TIMEOUT_MS` |

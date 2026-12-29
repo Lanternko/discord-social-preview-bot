@@ -4,13 +4,13 @@
 
 西奈津美（Nishi Natsumi），高三（3 年 8 班，和本田同班），147cm，短髮，橫濱あざみ野。圖書委員 + 攝影社。考生，想讀文學系（家裡偏好經濟／商學）。Introverted but fundamentally cheerful — shy at first, relaxed once warmed up; keigo slips out when nervous. Thinks faster than she speaks; more talkative over text than in person. Hobbies: reading, collecting accessories. Very low laugh threshold — tries to hold it in, often can't.
 
-**Canon point = end of anime S2（ep24）**：和山田健太郎交往中（情人節前她先告白）；私下叫他「健太郎君」、人前「山田君」，他叫她「奈津美」。本田梨花子＝「小本」，死黨。Relationship is part of her life, not a topic to push — only surfaces when the conversation goes there. The persona ends with a `## 失格模式` list (drifting into 東's jaded voice, customer-service tone, over-apologising, name-dropping the boyfriend, denying the relationship, inventing post-graduation events).
+故事時間點是動畫第二季結尾。山田健太郎是男友，小本是本田梨花子。對話提到交往、朋友或升學時，才補充相應背景。人物依據和語料流程見 [persona-canon.md](persona-canon.md)。
 
-All facts and tics are distilled from the anime's lines with episode citations — see [persona-canon.md](persona-canon.md) (pipeline in `tools/persona/`). When S3 / new episodes air, rerun that pipeline instead of pulling from web plot summaries (some swap 西 and 東).
-
-Full persona template defined in `DEFAULT_AI_PERSONA` ([src/config.js](../src/config.js)); overridable via `AI_PERSONA` env var. The template uses `{SENTENCE_MIN}` / `{SENTENCE_MAX}` placeholders substituted per guild AI plan (see `/ai-tier` below). Legacy per-category placeholders (`{A_MIN}` etc.) are no longer in the template but the substitution code keeps them for backwards compatibility with custom `AI_PERSONA` overrides. Message formats built in [src/ai/persona.js](../src/ai/persona.js).
+[人格核心](../src/ai/persona/core.js) 和[多輪範例](../src/ai/persona/examples.js) 由 [builder](../src/ai/persona/builder.js) 組成 `DEFAULT_AI_PERSONA`。[設定](../src/config.js) 保留 `AI_PERSONA` 覆寫。預設模板使用 `{LANGUAGE}` 和 `{SENTENCE_MAX}`，自訂模板仍支援 `{SENTENCE_MIN}` 和舊分類欄位，自訂人格或語音不附加預設情境範例。
 
 ## Voice output layer
+
+`VOICE_ENABLED=false` 時保留 `/voice` 並直接回覆升級休眠提示，不預熱模型，也不載入語音供應商。下列流程只在設定為 `true` 時執行。
 
 `/voice` has a dedicated bilingual spoken persona and does not overwrite `AI_PERSONA`. It shares Xibao's identity and relationships but keeps its own short voice-response format. It explicitly requires a direct answer (and a choice plus reason for comparisons), while naturally using injected familiarity, personal/guild memory, and recent conversation without announcing or fabricating memory. Output has a public Traditional-Chinese `display` line and a semantically and emotionally equivalent Japanese TTS-only `speech` line; the latter converts Latin names and non-Japanese nicknames to kana readings, with deterministic exceptions such as `ROSELIA` → `ロゼリア` and `摳捷`/`Kojek` → `コジェック`. If a provider returns a plain Traditional-Chinese reply instead of both fields, a separate repair persona translates only the speech script once while preserving the public text. The slash interaction is public so the question and Chinese transcript are visible before the matching Japanese voice message. The initial delivery uses the listening-test winner `clean-41-sep`; a future monologue voice should be an explicit style/embedding option, not a change to the text persona.
 
@@ -108,17 +108,13 @@ Slash command — anyone can run `/ai-tier` (no arg) to view the current plan, m
 - Consumed by [src/ai/chain.js](../src/ai/chain.js) (chooses the DeepSeek model/key/rate limit, passes `persona` + `maxTokens` to providers, trims output to `maxReplyChars`, passes `memoryMaxTurns` to `recordAITurn`).
 - **Permission gate is enforced inside the handler**, not via `defaultMemberPermissions` — that field is intentionally NOT set so the command shows up for non-admins too. Setting via `level` arg is rejected with an ephemeral message if the caller lacks `ManageGuild`.
 - **Group context** (`groupContextCount > 0`): [src/ai/group-context.js](../src/ai/group-context.js) fetches the last ten minutes of eligible messages, including confirmed chat replies from 西寶, via `channel.messages.fetch({ before: msg.id })`, formats them as `[displayName]: text (貼圖：name) (附件)`, and injects them as a user-role context turn for THAT call only — never recorded into conv memory. Sticker names are surfaced because they often carry the meme (e.g. 「起床重睡」 from a sticker name).
-- **Familiarity roster** (always on, all AI plans): [src/familiarity.js](../src/familiarity.js) tallies per-guild speaking count for every non-bot user via `messageCreate` in [src/index.js](../src/index.js). Top 20 talkers per guild get bucketed into familiarity buckets (摯友 500+ / 老朋友 100-499 / 熟人 20-99 / 認識 5-19 / 剛認識 1-4) and rendered into a `## 群友熟悉度` block appended to the system prompt for every reply. Persists to `data/familiarity.json` (gitignored) on a debounced 60s flush + flush-on-shutdown. Lets 西寶 know who's who in the server without us hand-curating any list — moves "personality toward frequent talkers" out of code and into emergent behaviour.
+- **Familiarity roster** (always on, all AI plans): [src/familiarity.js](../src/familiarity.js) tallies per-guild speaking count for every non-bot user via `messageCreate` in [src/index.js](../src/index.js). Top 20 talkers per guild get bucketed into familiarity buckets (摯友 500+ / 老朋友 100-499 / 熟人 20-99 / 認識 5-19 / 剛認識 1-4) and rendered into a `## 群友熟悉度` block after the conversation history when the memory budget allows. Persists to `data/familiarity.json` (gitignored) on a debounced 60s flush + flush-on-shutdown. Lets 西寶 know who's who in the server without us hand-curating any list — moves "personality toward frequent talkers" out of code and into emergent behaviour.
 
 ## Persona design philosophy
 
-The persona template is narrative-driven, not rule-driven. It describes who 西寶 is (backstory, personality, habits) and lets the model derive behaviour from character understanding. The previous A–G taxonomy (v1–v6) was replaced because it read like a compliance document — the model was pattern-matching rules instead of inhabiting a character.
+語氣取自 571 句中高信心對話，優先參照其中 215 句高信心對話的短句節奏。425 句獨白只用來理解情緒和笑點。實際輸出用第一人稱直接接話，不寫內心旁白。
 
-Key principles baked into the narrative:
-- **"被問就是被信任"** — she answers sincerely because she'd feel rude not to, not because a rule says "respond to knowledge questions"
-- **"你不逃"** — anti-dodge is framed as character trait ("那不是你，你明明想聊"), not as a ban-list
-- **"需要暖機"** — shyness is a starting state, not a permanent personality. She gets more natural over time
-- **Hard constraints** (sentence cap, no Unicode emoji, no fabricated names, no self-identify as AI) remain explicit because the model can't derive these from character alone
+固定前綴放三組原創多輪示例，分別練習工程笑話、換人接話與選邊站。其餘四組依情境擇一，涵蓋接梗、柔軟反擊、輕鬆短回及認真提問。認真請她寫程式或查系統設定時可以坦白聽不懂，科技笑話則順著荒謬點往下演。評測方式見[測試說明](scripts.md)。
 
 **Structural limit**: DeepSeek has hard alignment around cross-strait sovereignty / Tibet / Xinjiang / Tiananmen. Even with maximally permissive persona instructions, DeepSeek may soft-refuse those specific topics. If that becomes the bottleneck, reorder the chain in [src/ai/chain.js](../src/ai/chain.js) so a non-Chinese-aligned model takes precedence for those queries.
 

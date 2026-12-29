@@ -786,7 +786,7 @@ async function main() {
     assert.deepEqual(calls, ["g"]);
   });
 
-  await itAsync("hedge: slow primary loses to backup, loser still settles its circuit", async () => {
+  await itAsync("hedge: slow primary loses to backup, late failures cannot poison its circuit", async () => {
     resetCircuitState();
     const calls = [];
     const chain = [
@@ -800,7 +800,52 @@ async function main() {
     assert.ok(Date.now() - started < 100, "should not wait for the slow primary");
     assert.deepEqual(calls, ["g", "d"]);
     await sleep(150);
-    assert.equal(isProviderAvailable("g"), false);
+    assert.equal(isProviderAvailable("g"), true);
+  });
+
+  await itAsync("hedge aborts the losing fetch in either direction without cooldown", async () => {
+    const original = global.fetch;
+    try {
+      for (const primaryWins of [false, true]) {
+        resetCircuitState();
+        let aborted, started;
+        const fetching = new Promise(resolve => { started = resolve; });
+        global.fetch = (_, { signal }) => new Promise((resolve, reject) => {
+          signal.addEventListener("abort", () => {
+            aborted = signal.reason;
+            reject(signal.reason);
+          });
+          started();
+        });
+        const slowCall = callOpenAI;
+        const winner = async () => { await fetching; return ok("winner"); };
+        const failures = [];
+        const result = await runProviderChain([
+          { label: "g", hedgeAfterMs: 5, call: primaryWins ? winner : slowCall },
+          { label: "d", call: primaryWins ? slowCall : winner },
+        ], [], "persona", 50, { failures, deadlineMs: 1000 });
+        assert.equal(result.text, "winner");
+        assert.equal(aborted?.abortedByHedge, true);
+        assert.deepEqual(failures, []);
+        assert.ok(isProviderAvailable(primaryWins ? "d" : "g"));
+      }
+    } finally { global.fetch = original; }
+  });
+
+  await itAsync("chain deadline stops an uncooperative layer and all further fallbacks", async () => {
+    resetCircuitState();
+    let started = 0, observed;
+    const stall = (t, p, m, { signal }) => {
+      started++;
+      observed = signal;
+      return new Promise(() => {});
+    };
+    const result = await runProviderChain([
+      { label: "stall", call: stall }, { label: "unused", call: stall },
+    ], [], "persona", 50, { deadlineMs: 15 });
+    assert.equal(result, null);
+    assert.equal(started, 1);
+    assert.ok(observed.aborted && isProviderAvailable("stall"));
   });
 
   await itAsync("hedge: slow primary still wins if it beats the backup", async () => {
@@ -1190,7 +1235,35 @@ async function main() {
       `expected DEEPSEEK_MODEL, got ${dsEntry.label}`,
     );
     assert.equal(chain[0], dsEntry);
-    assert.equal(chain[1].label.split(":")[0], "kimi");
+    assert.equal(chain[1].label, dsEntry.label + ":direct");
+    assert.equal(chain[2].label.split(":")[0], "kimi");
+  });
+  await itAsync("paid and whitelisted chat share low effort and a same-key direct retry", async () => {
+    resetKeyCache();
+    resetRateLimiter();
+    setGuildApiKey("paid", "sk-paid");
+    const original = global.fetch;
+    try {
+      for (const tier of ["standard", "detailed"]) {
+        for (const guildId of ["paid", "wl-guild"]) {
+          const bodies = [];
+          global.fetch = async (_, opts) => {
+            bodies.push({ ...JSON.parse(opts.body), key: opts.headers.Authorization });
+            return Response.json({ choices: [{ message: { content: "嗨" }, finish_reason: "stop" }] });
+          };
+          const [primary, direct] = buildGuildChain(guildId, { tier }).chain;
+          assert.equal(direct.label, primary.label + ":direct");
+          for (const entry of [primary, direct]) assert.ok((await entry.call([], "test", 100)).ok);
+          assert.equal(bodies[0].reasoning_effort, "low");
+          assert.equal(bodies[0].max_tokens, 100 + DEEPSEEK_REASONING_HEADROOM);
+          assert.equal(bodies[1].max_tokens, 100);
+          assert.equal(bodies[1].reasoning_effort, undefined);
+          assert.deepEqual(bodies[1].thinking, { type: "disabled" });
+          assert.equal(bodies[1].key, bodies[0].key);
+          assert.equal(bodies[0].key, "Bearer " + (guildId === "paid" ? "sk-paid" : process.env.DEEPSEEK_API_KEY));
+        }
+      }
+    } finally { global.fetch = original; }
   });
   it("guild with own key on brief tier gets the free-tier model", () => {
     resetKeyCache();
@@ -1779,6 +1852,32 @@ async function main() {
     const { chain } = buildGuildChain("glm-off", { tier: "brief" }, {}, new Date("2026-09-10T13:00:00Z"), [], { metered: false });
     assert.ok(!chain.some((e) => e.label.startsWith("glm:")), chain.map((e) => e.label).join(","));
   });
+  it("memory extraction and GLM ignore expensive OpenAI chat settings", () => {
+    const { execFileSync } = require("node:child_process");
+    for (const model of ["gpt-6-luna", "gpt-5-nano"]) {
+      const env = { ...process.env, OPENAI_MODEL: model, OPENAI_REASONING_EFFORT: "high",
+        OPENAI_REASONING_HEADROOM: "5000", GLM_ENABLED: "true", AI_GATEWAY_API_KEY: "mock" };
+      delete env.GLM_REASONING_EFFORT;
+      delete env.GLM_REASONING_HEADROOM;
+      execFileSync(process.execPath, ["-e", `
+        const assert = require("node:assert/strict");
+        const { MEMORY_PROVIDER_CHAIN, buildGuildChain } = require("./src/ai/chain");
+        const [luna, ds] = MEMORY_PROVIDER_CHAIN;
+        const [glm] = buildGuildChain("wl-guild", { tier: "standard" }, {}, new Date(), [], { metered: false }).chain;
+        assert.equal(ds.options.thinking.type, "disabled");
+        global.fetch = async (_, { body }) => {
+          const request = JSON.parse(body);
+          const gateway = request.model === glm.options.model;
+          const effort = process.env.OPENAI_MODEL === "gpt-5-nano" ? "minimal" : "none";
+          assert.equal(request.reasoning_effort, gateway ? "low" : effort);
+          assert.equal(request.max_completion_tokens, 100 + (gateway ? 512 : 0));
+          return Response.json({ choices: [{ message: { content: "{}" } }] });
+        };
+        Promise.all([luna, glm].map(async entry => assert.ok((await entry.call([], "test", 100)).ok)));
+      `], { env });
+    }
+  });
+
   // Config is read once at load, so the enabled path runs in a fresh process
   // (own tmp cwd: the stores write data/ relative to cwd).
   it("GLM_ENABLED puts GLM ahead of owner-paid DeepSeek (free, peak, whitelist)", () => {

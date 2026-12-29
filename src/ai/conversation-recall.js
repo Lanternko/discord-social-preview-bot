@@ -36,7 +36,7 @@ function excerpt(text, offset, limit) {
 
 // Keep full pairs. Old questions are quoted as data in a user turn, never
 // replayed as instructions. Do not index sender tags or match by display name.
-function selectConversation({ pairs, query, scope, maxTurns, maxChars, recall, maxHits, semanticHit, searchOnly = false, recallOnly = false }) {
+function selectConversation({ pairs, query, scope, maxTurns, maxChars, recall, maxHits, semanticHit, historyIds, searchOnly = false, recallOnly = false }) {
   const recent = [];
   const hits = [];
   const terms = recall ? searchTerms(query) : [];
@@ -75,6 +75,7 @@ function selectConversation({ pairs, query, scope, maxTurns, maxChars, recall, m
     if (!user.recent || seen.has(user.content.replace(/^<sender [^\n]*\n/, ""))) continue;
     const cost = user.content.length + reply.content.length;
     if (cost > left) continue;
+    if (reply.messageId) historyIds?.add(reply.messageId);
     recent.unshift({ role: "user", content: user.content }, { role: "assistant", content: reply.content });
     left -= cost;
   }

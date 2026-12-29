@@ -134,6 +134,7 @@ async function handleMention(message, client) {
     ...(skillCtx
       ? {
           personaSuffix: skillCtx.personaSuffix,
+          skillStatus: skillCtx.skillStatus,
           minTokens: skillCtx.minTokens,
           minReplyChars: skillCtx.minReplyChars,
           extraUserContext: skillCtx.extraUserContext || "",

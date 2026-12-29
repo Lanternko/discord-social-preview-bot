@@ -84,16 +84,23 @@ function classifyHttpFailure(response, errText) {
   return fail("unknown", { status, detail });
 }
 
-async function withAbortTimeout(timeoutMs, providerLabel, fn) {
+async function withAbortTimeout(timeoutMs, providerLabel, fn, external) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const startedAt = Date.now();
   let outcome = "unknown";
   try {
-    const result = await fn(controller.signal);
+    const signal = external ? AbortSignal.any([controller.signal, external]) : controller.signal;
+    signal.throwIfAborted();
+    const result = await fn(signal);
+    signal.throwIfAborted();
     outcome = result?.ok ? "ok" : (result?.kind || "unknown");
     return result;
   } catch (error) {
+    if (external?.aborted) {
+      outcome = "aborted";
+      return fail(outcome, { abortedByHedge: external.reason?.abortedByHedge === true });
+    }
     if (error?.name === "AbortError") {
       outcome = "timeout";
       console.warn(`[ai] ${providerLabel} timed out after ${timeoutMs}ms`);
@@ -245,7 +252,7 @@ async function callGemini(turns, persona, maxTokens, overrides = {}) {
       return fail("empty", { detail: finishReason });
     }
     return ok(text, { meta });
-  });
+  }, overrides.signal);
 }
 
 async function callGroq(turns, model, persona, maxTokens, overrides = {}) {
@@ -289,7 +296,7 @@ async function callGroq(turns, model, persona, maxTokens, overrides = {}) {
       return fail("empty", { detail: finishReason });
     }
     return ok(text, { meta });
-  });
+  }, overrides.signal);
 }
 
 async function callKimi(turns, persona, maxTokens, overrides = {}) {
@@ -339,7 +346,7 @@ async function callKimi(turns, persona, maxTokens, overrides = {}) {
       return fail("empty", { detail: finishReason });
     }
     return ok(text, { meta });
-  });
+  }, overrides.signal);
 }
 
 async function callOpenAI(turns, persona, maxTokens, overrides = {}) {
@@ -402,7 +409,7 @@ async function callOpenAI(turns, persona, maxTokens, overrides = {}) {
       return fail("empty", { detail: finishReason });
     }
     return ok(text, { meta });
-  });
+  }, overrides.signal);
 }
 
 async function callDeepSeek(turns, persona, maxTokens, overrides = {}) {
@@ -468,7 +475,7 @@ async function callDeepSeek(turns, persona, maxTokens, overrides = {}) {
       return fail("empty", { detail: "length" });
     }
     return ok(text, { meta });
-  });
+  }, overrides.signal);
 }
 
 module.exports = {

@@ -79,7 +79,7 @@ module.exports = {
 
 ## 說明書（help）技能（2026-09-26）
 
-新群組的歡迎訊息叫大家「@我問」，所以「你會什麼／指令有哪些／每天幾次／最近更新什麼」必須答對，不能靠人格即興（會編出不存在的指令）。[src/ai/skills/help.js](../src/ai/skills/help.js) 把三塊折進 `personaSuffix`：
+新群組的歡迎訊息叫大家「@我問」，所以「你會什麼／指令有哪些／每天幾次／最近更新什麼」必須答對，不能靠人格即興（會編出不存在的指令）。[src/ai/skills/help.js](../src/ai/skills/help.js) 把說明書與更新放入 `personaSuffix`，每次變動的伺服器現況另用 `skillStatus` 排在歷史問答之後。
 
 | 區塊 | 來源 | 維護方式 |
 |---|---|---|

@@ -2,6 +2,9 @@ const memoryPrefs = require("../memory-preferences");
 const { openReadSource } = require("../memory-access");
 const {
   AI_PROVIDER_FORCE,
+  AI_PERSONA,
+  DEFAULT_AI_PERSONA,
+  AI_CHAIN_DEADLINE_MS,
   AI_LONG_TERM_MEMORY_ENABLED,
   AI_MEMORY_CONTEXT_CHARS,
   AI_MEMORY_RECALL_LIMIT,
@@ -35,6 +38,7 @@ const {
   GLM_TIMEOUT_MS,
   GLM_HEDGE_MS,
   GLM_REASONING_EFFORT,
+  GLM_REASONING_HEADROOM,
   GLM_PROVIDER_ORDER,
   DEEPSEEK_API_KEY,
   DEEPSEEK_MODEL,
@@ -58,6 +62,8 @@ const { getGuildLanguage } = require("../language-store");
 const { findReplyProvenance, buildProvenanceBlock } = require("../message-provenance");
 const { getTierConfig, TIER_REQUIRES_KEY } = require("../tier-config");
 const { isDeepSeekPeak } = require("./peak-hours");
+const { withOptions, callUntilAborted } = require("./providers/execution");
+const { situationHint } = require("./persona/builder");
 const { buildUserTurn } = require("./persona");
 const videoContext = require("./video-context");
 const { lookupConversation, recordExchange } = require("./memory");
@@ -74,7 +80,7 @@ const {
 const {
   detectImitationIntent,
   resolveTargets,
-  fetchUserSamples,
+  samplesByAuthor,
   buildTargetContextBlock,
 } = require("./target-context");
 const {
@@ -173,15 +179,15 @@ function buildFallbackChain() {
   if (OPENAI_API_KEY && (!only || only === "openai" || only === "luna")) {
     chain.push({
       label: `openai:${OPENAI_MODEL}`,
-      call: (turns, persona, maxTokens) => callOpenAI(turns, persona, maxTokens),
+      call: callOpenAI,
     });
   }
   if (GROQ_API_KEY && (!only || only === "groq")) {
     for (const model of GROQ_MODELS) {
       chain.push({
         label: `groq:${model}`,
-        call: (turns, persona, maxTokens) =>
-          callGroq(turns, model, persona, maxTokens),
+        call: (turns, persona, maxTokens, options) =>
+          callGroq(turns, model, persona, maxTokens, options),
       });
     }
   }
@@ -203,7 +209,13 @@ function buildMemoryProviderChain() {
   const only = AI_PROVIDER_FORCE;
   const luna = FALLBACK_CHAIN.filter((e) => e.label.startsWith("openai:"));
   const rest = FALLBACK_CHAIN.filter((e) => !e.label.startsWith("openai:"));
-  const chain = [...luna];
+  const extraction = {
+    reasoningEffort: OPENAI_MODEL === "gpt-5-nano" ? "minimal" : "none",
+    reasoningHeadroom: 0,
+  };
+  const chain = luna.map(entry => ({
+    ...entry, options: extraction, call: withOptions(callOpenAI, extraction),
+  }));
   if (DEEPSEEK_API_KEY && (!only || only === "deepseek")) {
     const options = {
       model: DEEPSEEK_MODEL_FREE,
@@ -213,7 +225,7 @@ function buildMemoryProviderChain() {
     chain.push({
       label: `deepseek:${DEEPSEEK_MODEL_FREE}:direct`,
       options,
-      call: (turns, persona, maxTokens) => callDeepSeek(turns, persona, maxTokens, options),
+      call: withOptions(callDeepSeek, options),
     });
   }
   return [...chain, ...rest];
@@ -256,7 +268,7 @@ function orderScheduledChainForPeak(chain, now = new Date()) {
 // GLM leads only the chains the owner pays for (whitelist + free brief). A
 // guild that brought its own DeepSeek key chose DeepSeek, so it keeps it.
 // Flat-rate, so it also stays first through DeepSeek's peak window.
-function buildGlmPrimary() {
+function buildGlmPrimary(reasoningEffort = GLM_REASONING_EFFORT) {
   const only = AI_PROVIDER_FORCE;
   if (!GLM_ENABLED || !AI_GATEWAY_API_KEY || (only && only !== "glm")) return [];
   const options = {
@@ -264,14 +276,15 @@ function buildGlmPrimary() {
     baseUrl: GLM_BASE_URL,
     apiKey: AI_GATEWAY_API_KEY,
     timeoutMs: GLM_TIMEOUT_MS,
-    reasoningEffort: GLM_REASONING_EFFORT,
+    reasoningEffort,
+    reasoningHeadroom: GLM_REASONING_HEADROOM,
     gatewayOrder: GLM_PROVIDER_ORDER,
   };
   return [{
     label: `glm:${GLM_MODEL}`,
     options,
     hedgeAfterMs: GLM_HEDGE_MS,
-    call: (turns, persona, maxTokens) => callOpenAI(turns, persona, maxTokens, options),
+    call: withOptions(callOpenAI, options),
   }];
 }
 
@@ -316,8 +329,7 @@ function buildRecapProviderChain() {
     chain.push({
       label: `deepseek:${DEEPSEEK_MODEL}`,
       options: thinkingOptions,
-      call: (turns, persona, maxTokens) =>
-        callDeepSeek(turns, persona, maxTokens, thinkingOptions),
+      call: withOptions(callDeepSeek, thinkingOptions),
     });
     const directOptions = {
       timeoutMs: RECAP_DEEPSEEK_TIMEOUT_MS,
@@ -327,8 +339,7 @@ function buildRecapProviderChain() {
     chain.push({
       label: `deepseek:${DEEPSEEK_MODEL}:direct`,
       options: directOptions,
-      call: (turns, persona, maxTokens) =>
-        callDeepSeek(turns, persona, maxTokens, directOptions),
+      call: withOptions(callDeepSeek, directOptions),
     });
   }
   // DeepSeek out of balance (402) plus a Gemini 503/timeout left both
@@ -344,8 +355,7 @@ function buildRecapProviderChain() {
     chain.push({
       label: `openai:${OPENAI_MODEL}`,
       options,
-      call: (turns, persona, maxTokens) =>
-        callOpenAI(turns, persona, maxTokens, options),
+      call: withOptions(callOpenAI, options),
     });
   }
   if (KIMI_ENABLED && KIMI_API_KEY && (!only || only === "kimi")) {
@@ -353,8 +363,7 @@ function buildRecapProviderChain() {
     chain.push({
       label: `kimi:${KIMI_MODEL}`,
       options,
-      call: (turns, persona, maxTokens) =>
-        callKimi(turns, persona, maxTokens, options),
+      call: withOptions(callKimi, options),
     });
   }
   if (GEMINI_API_KEY && (!only || only === "gemini")) {
@@ -362,8 +371,7 @@ function buildRecapProviderChain() {
     chain.push({
       label: `gemini:${GEMINI_MODEL}`,
       options,
-      call: (turns, persona, maxTokens) =>
-        callGemini(turns, persona, maxTokens, options),
+      call: withOptions(callGemini, options),
     });
   }
   return chain;
@@ -390,8 +398,7 @@ function buildStoryProviderChain() {
     chain.push({
       label: `deepseek:${STORY_FLASH_MODEL}:story`,
       options: flashThinkOptions,
-      call: (turns, persona, maxTokens) =>
-        callDeepSeek(turns, persona, maxTokens, flashThinkOptions),
+      call: withOptions(callDeepSeek, flashThinkOptions),
     });
     const thinkOptions = {
       model: STORY_DEEPSEEK_MODEL,
@@ -403,8 +410,7 @@ function buildStoryProviderChain() {
     chain.push({
       label: `deepseek:${STORY_DEEPSEEK_MODEL}:story`,
       options: thinkOptions,
-      call: (turns, persona, maxTokens) =>
-        callDeepSeek(turns, persona, maxTokens, thinkOptions),
+      call: withOptions(callDeepSeek, thinkOptions),
     });
     const directOptions = {
       timeoutMs: RECAP_DEEPSEEK_TIMEOUT_MS,
@@ -415,8 +421,7 @@ function buildStoryProviderChain() {
     chain.push({
       label: `deepseek:${DEEPSEEK_MODEL}:direct`,
       options: directOptions,
-      call: (turns, persona, maxTokens) =>
-        callDeepSeek(turns, persona, maxTokens, directOptions),
+      call: withOptions(callDeepSeek, directOptions),
     });
   }
   if (OPENAI_API_KEY && (!only || only === "openai" || only === "luna")) {
@@ -428,8 +433,7 @@ function buildStoryProviderChain() {
     chain.push({
       label: `openai:${OPENAI_MODEL}`,
       options,
-      call: (turns, persona, maxTokens) =>
-        callOpenAI(turns, persona, maxTokens, options),
+      call: withOptions(callOpenAI, options),
     });
   }
   // Last layer: with DeepSeek (402) and Luna (no credits) both out of balance
@@ -440,8 +444,7 @@ function buildStoryProviderChain() {
     chain.push({
       label: `gemini:${GEMINI_MODEL}`,
       options,
-      call: (turns, persona, maxTokens) =>
-        callGemini(turns, persona, maxTokens, options),
+      call: withOptions(callGemini, options),
     });
   }
   return chain;
@@ -455,6 +458,7 @@ const STORY_PROVIDER_CHAIN = buildStoryProviderChain();
 function trackGuildKey(guildId, call) {
   return async (...args) => {
     const result = await call(...args);
+    if (args[3]?.signal?.aborted) return result;
     if (result?.ok) {
       if (clearGuildKeyRejection(guildId)) {
         console.log(`[ai-key] guild=${guildId} key accepted again → 恢復原方案`);
@@ -508,19 +512,27 @@ function meteredOut(guildId, reason) {
   return { chain: [], rateLimited: true, limitReason: reason };
 }
 
-function guildKeyEntry(guildId, model, deepSeekOptions) {
-  const guildKey = getGuildApiKey(guildId);
-  return {
-    label: `deepseek:${model}:guild`,
-    circuitKey: `deepseek:${model}:guild:${guildId}`,
-    call: trackGuildKey(guildId, (turns, persona, maxTokens) =>
-      callDeepSeek(turns, persona, maxTokens, {
-        apiKey: guildKey,
-        model,
-        reasoningHeadroom: DEEPSEEK_REASONING_HEADROOM,
-        ...deepSeekOptions,
-      })),
+function chatEntries(guildId, model, deepSeekOptions, ownKey) {
+  const label = `deepseek:${model}${ownKey ? ":guild" : ""}`;
+  const common = {
+    ...(ownKey ? { apiKey: getGuildApiKey(guildId) } : {}),
+    model,
+    reasoningHeadroom: DEEPSEEK_REASONING_HEADROOM,
+    reasoningEffort: DEEPSEEK_CHAT_REASONING_EFFORT,
+    ...deepSeekOptions,
   };
+  return [false, true].map(direct => {
+    const options = direct ? {
+      ...common, thinking: { type: "disabled" }, reasoningHeadroom: 0, reasoningEffort: undefined,
+    } : common;
+    const name = direct ? label + ":direct" : label;
+    const call = withOptions(callDeepSeek, options);
+    return {
+      label: name,
+      ...(ownKey && { circuitKey: `${name}:${guildId}`, guildId }),
+      call: ownKey ? trackGuildKey(guildId, call) : call,
+    };
+  });
 }
 
 // Per-guild chain: DeepSeek first, then Kimi when enabled, then
@@ -539,6 +551,9 @@ function buildTextGuildChain(
   const only = AI_PROVIDER_FORCE;
   const deepSeekOptions = { timeoutMs: DEEPSEEK_CHAT_TIMEOUT_MS, ...providerOptions.deepSeek };
 
+  const glm = providerOptions.glm?.reasoningEffort
+    ? buildGlmPrimary(providerOptions.glm.reasoningEffort) : GLM_PRIMARY;
+
   // Kimi is the second-choice provider. KIMI_ENABLED=false removes it entirely
   // while the account has insufficient balance, without deleting its key.
   const kimiSecondary = (KIMI_ENABLED && KIMI_API_KEY && (!only || only === "kimi"))
@@ -549,7 +564,7 @@ function buildTextGuildChain(
     return { chain: kimiSecondary, rateLimited: false };
   }
   if (only === "glm") {
-    return { chain: GLM_PRIMARY, rateLimited: false };
+    return { chain: glm, rateLimited: false };
   }
   if (only && only !== "deepseek") {
     return { chain: FALLBACK_CHAIN, rateLimited: false };
@@ -566,22 +581,18 @@ function buildTextGuildChain(
   if (needsPro) {
     // standard/detailed → pro model, requires key or whitelist
     if (hasOwnKey) {
-      const entry = guildKeyEntry(guildId, DEEPSEEK_MODEL, deepSeekOptions);
-      return { chain: [entry, ...kimiSecondary, ...FALLBACK_CHAIN], rateLimited: false };
+      const entries = chatEntries(guildId, DEEPSEEK_MODEL, deepSeekOptions, true);
+      return { chain: [...entries, ...kimiSecondary, ...FALLBACK_CHAIN], rateLimited: false };
     }
     if (isWhitelisted && DEEPSEEK_API_KEY) {
       const limited = metered && meterOwnerPaidReply(guildId, true);
       if (limited) return meteredOut(guildId, limited);
-      const entry = {
-        label: `deepseek:${DEEPSEEK_MODEL}`,
-        call: (turns, persona, maxTokens) =>
-          callDeepSeek(turns, persona, maxTokens, deepSeekOptions),
-      };
+      const entries = chatEntries(guildId, DEEPSEEK_MODEL, deepSeekOptions, false);
       // Whitelisted guilds are the ones the owner chose to pay for: they keep
       // DeepSeek first through peak. Demoting them handed 19 of 33 replies in
       // one guild to Luna (2026-09-27), which is why it felt dumber by day.
       return {
-        chain: [...GLM_PRIMARY, entry, ...kimiSecondary, ...FALLBACK_CHAIN],
+        chain: [...glm, ...entries, ...kimiSecondary, ...FALLBACK_CHAIN],
         rateLimited: false,
       };
     }
@@ -593,8 +604,8 @@ function buildTextGuildChain(
   // brief calls too — before this, brief + own key ran on the OWNER's key with
   // the daily limit waived, so the key the guild set was never used at all.
   if (hasOwnKey) {
-    const entry = guildKeyEntry(guildId, DEEPSEEK_MODEL_FREE, deepSeekOptions);
-    return { chain: [entry, ...kimiSecondary, ...FALLBACK_CHAIN], rateLimited: false };
+    const entries = chatEntries(guildId, DEEPSEEK_MODEL_FREE, deepSeekOptions, true);
+    return { chain: [...entries, ...kimiSecondary, ...FALLBACK_CHAIN], rateLimited: false };
   }
   // Everything below is paid by the owner — DeepSeek and the fallback alike —
   // so the reply is metered before any layer is chosen, peak window or not.
@@ -602,47 +613,14 @@ function buildTextGuildChain(
   if (limited) return meteredOut(guildId, limited);
 
   if (!DEEPSEEK_API_KEY) {
-    return { chain: [...GLM_PRIMARY, ...kimiSecondary, ...FALLBACK_CHAIN], rateLimited: false };
+    return { chain: [...glm, ...kimiSecondary, ...FALLBACK_CHAIN], rateLimited: false };
   }
 
-  const entry = {
-    label: `deepseek:${DEEPSEEK_MODEL_FREE}`,
-    call: (turns, persona, maxTokens) =>
-      callDeepSeek(turns, persona, maxTokens, {
-        model: DEEPSEEK_MODEL_FREE,
-        // flash thinks too — the tier system shipped assuming only v4-pro
-        // did, so this entry alone ran with no headroom. It burned the whole
-        // display budget on reasoning and returned empty on 42% of calls
-        // (413/414 were finish_reason=length with completion == reasoning).
-        // Headroom 0 is only correct alongside thinking:{type:"disabled"},
-        // which is how the recap/story chains use it.
-        reasoningHeadroom: DEEPSEEK_REASONING_HEADROOM,
-        // Low effort: 663 reasoning tokens for ~50 visible ones on an average
-        // brief reply, and 49/321 calls a day still hit finish_reason=length
-        // with nothing visible (2026-11-08 bot.log).
-        ...(DEEPSEEK_CHAT_REASONING_EFFORT
-          ? { reasoningEffort: DEEPSEEK_CHAT_REASONING_EFFORT }
-          : {}),
-        ...deepSeekOptions,
-      }),
-  };
-  // Same model, thinking off: a reply whose reasoning ran out of budget is
-  // retried here instead of falling through to another voice.
-  const direct = {
-    label: `deepseek:${DEEPSEEK_MODEL_FREE}:direct`,
-    call: (turns, persona, maxTokens) =>
-      callDeepSeek(turns, persona, maxTokens, {
-        model: DEEPSEEK_MODEL_FREE,
-        ...deepSeekOptions,
-        thinking: { type: "disabled" },
-        reasoningHeadroom: 0,
-      }),
-  };
   return {
     chain: [
-      ...GLM_PRIMARY,
+      ...glm,
       ...placeOwnerDeepSeek(
-        [entry, direct],
+        chatEntries(guildId, DEEPSEEK_MODEL_FREE, deepSeekOptions, false),
         [...kimiSecondary, ...FALLBACK_CHAIN],
         demoted && !isWhitelisted,
       ),
@@ -692,10 +670,8 @@ function buildVisionEntry(guildId, images) {
     circuitKey: guildKey ? `${label}:guild:${guildId}` : label,
     options,
     call: guildKey
-      ? trackGuildKey(guildId, (turns, persona, maxTokens) =>
-        callDeepSeek(turns, persona, maxTokens, options))
-      : (turns, persona, maxTokens) =>
-        callDeepSeek(turns, persona, maxTokens, options),
+      ? trackGuildKey(guildId, withOptions(callDeepSeek, options))
+      : withOptions(callDeepSeek, options),
   };
 }
 
@@ -715,7 +691,7 @@ function buildLunaVisionEntry(images) {
   return {
     label,
     options,
-    call: (turns, persona, maxTokens) => callOpenAI(turns, persona, maxTokens, options),
+    call: withOptions(callOpenAI, options),
   };
 }
 
@@ -771,10 +747,25 @@ function applyScreen(screen, key, result) {
 // tail is gateway variance, not load (2026-12-07: p90 9 s on group-context
 // prompts, 14% of those hit the 12 s timeout), so waiting it out wastes the
 // user's time while DeepSeek would answer in 2-3 s.
-async function runProviderChain(chain, turns, persona, maxTokens, { screen, failures } = {}) {
-  const ctx = { turns, persona, maxTokens, screen, failures };
-  for (let i = 0; i < chain.length; i++) {
+async function runProviderChain(chain, turns, persona, maxTokens, {
+  screen, failures, deadlineMs = AI_CHAIN_DEADLINE_MS, signal: external,
+} = {}) {
+  const deadline = new AbortController();
+  const timer = deadlineMs > 0 ? setTimeout(() => deadline.abort(), deadlineMs) : null;
+  const signal = external ? AbortSignal.any([external, deadline.signal]) : deadline.signal;
+  try {
+    return await runLayers(chain, { turns, persona, maxTokens, screen, failures, signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function runLayers(chain, ctx) {
+  const { failures, signal } = ctx;
+  for (let i = 0; i < chain.length && !signal.aborted; i++) {
     const provider = chain[i];
+    // A 401 from the first attempt invalidates its same-key direct retry.
+    if (provider.guildId && !isGuildKeyUsable(provider.guildId)) continue;
     const key = circuitKeyOf(provider);
     if (!isProviderAvailable(key)) {
       console.log(`[ai] skip cooling-down provider=${key}`);
@@ -805,14 +796,16 @@ function hedgeBackupFor(provider, next) {
 // One provider call plus its circuit-breaker bookkeeping. Never throws: under
 // a hedge the loser settles after we've moved on, and a rejection there would
 // be unhandled.
-async function attemptProvider(provider, { turns, persona, maxTokens, screen, failures }) {
+async function attemptProvider(provider, ctx) {
+  const { screen, failures, signal } = ctx;
   const key = circuitKeyOf(provider);
   let raw;
   try {
-    raw = await provider.call(turns, persona, maxTokens);
+    raw = await callUntilAborted(provider, ctx);
   } catch (err) {
     raw = { ok: false, kind: "unknown", detail: err?.message };
   }
+  if (signal.aborted || raw?.abortedByHedge) return null;
   const result = applyScreen(screen, key, raw);
 
   if (result && result.ok) {
@@ -832,9 +825,14 @@ async function attemptProvider(provider, { turns, persona, maxTokens, screen, fa
 const HEDGE_PENDING = Symbol("hedge-pending");
 
 // Gives `primary` hedgeAfterMs to answer; past that, races `backup` against
-// it. The loser keeps running and still settles its circuit state.
+// it. Each candidate has its own abort scope within the chain deadline.
 async function runHedged(primary, backup, ctx) {
-  const primaryRun = attemptProvider(primary, ctx);
+  const first = new AbortController();
+  const second = new AbortController();
+  const run = (provider, controller) => attemptProvider(provider, {
+    ...ctx, signal: AbortSignal.any([ctx.signal, controller.signal]),
+  });
+  const primaryRun = run(primary, first);
   let timer;
   const deadline = new Promise((resolve) => {
     timer = setTimeout(() => resolve(HEDGE_PENDING), primary.hedgeAfterMs);
@@ -850,7 +848,8 @@ async function runHedged(primary, backup, ctx) {
   console.log(
     `[ai] hedge start primary=${primaryKey} backup=${backupKey} afterMs=${primary.hedgeAfterMs}`,
   );
-  const won = await firstOk([primaryRun, attemptProvider(backup, ctx)]);
+  const won = await firstOk([primaryRun, run(backup, second)]);
+  if (won) (won.provider === primary ? second : first).abort({ abortedByHedge: true });
   console.log(
     `[ai] hedge result winner=${won ? circuitKeyOf(won.provider) : "none"}`,
   );
@@ -902,6 +901,7 @@ async function generateAIReply(message, userText, options = {}) {
     // user-authored Discord text, so it goes in as a user turn beside the group
     // context — never into the system prompt.
     extraUserContext = "",
+    skillStatus = "",
     recordMemory: shouldRecord = true,
     // The caller owns delivery. Generating a string is not a send receipt.
     onReplyReady = null,
@@ -952,7 +952,16 @@ async function generateAIReply(message, userText, options = {}) {
   const read = createLiveReader({
     guildId: message.guildId, channelId: message.channelId, botId: message.client?.user?.id,
   });
-  const ref = includeContext ? await fetchReferencedMessage(message) : null;
+  const imitationActive = includeContext && detectImitationIntent(intentText);
+  let sampleMessages;
+  const [ref, liveContextEntries] = await Promise.all([
+    includeContext ? fetchReferencedMessage(message) : null,
+    includeContext && tierConfig.groupContextCount
+      ? fetchGroupContext(access.channel, tierConfig.groupContextCount, message.id, message.client?.user?.id, {
+          read, onSamples: imitationActive ? messages => { sampleMessages = messages; } : null,
+        })
+      : [],
+  ]);
   const refInfo = ref && await read(ref, { direct: true });
   const referenced = refInfo ? ref : null;
   // A picture attached to the question itself is what she is being asked about.
@@ -967,7 +976,9 @@ async function generateAIReply(message, userText, options = {}) {
   let metered = buildGuildChain(
     message.guildId,
     tierConfig,
-    providerOptions,
+    /深入分析|詳細推導|逐步推理/.test(intentText) && !providerOptions.deepSeek
+      ? { ...providerOptions, deepSeek: { reasoningEffort: "high" }, glm: { reasoningEffort: "high" } }
+      : providerOptions,
     new Date(),
     images,
   );
@@ -1012,9 +1023,6 @@ async function generateAIReply(message, userText, options = {}) {
     if (limit > 0 && content) replyBlock = take(render(trimDescription(content, limit).toWellFormed()));
   }
 
-  const liveContextEntries = includeContext && tierConfig.groupContextCount
-    ? await fetchGroupContext(access.channel, tierConfig.groupContextCount, message.id, message.client?.user?.id, { read })
-    : [];
   // Opening the brief window must not start passive learning. Also keep
   // explicit recalls and tagged groups out of the existing intake path.
   const learningEntries = tierConfig.learnGroupContext && !recalling && (personal || scope.kind === "channel")
@@ -1022,10 +1030,10 @@ async function generateAIReply(message, userText, options = {}) {
     : [];
   const sceneBudget = Math.min(remaining, Math.max(256, Math.floor(remaining * 0.45)));
   const scene = fitLiveContext(liveContextEntries, sceneBudget, buildGroupContextBlock);
-  const groupBlock = take(scene.block);
-  const groupContextSize = scene.visible.length;
-  const shown = new Set(scene.visible.map(e => e.messageId).filter(Boolean));
-  if (replyBlock) shown.add(referenced.id);
+  // Reserve the scene first. When a full exchange fits in history, keep it
+  // there even while its response is also visible in Discord.
+  remaining -= scene.block.length;
+  const historyIds = new Set();
   const lookup = {
     guildId: message.guildId, channelId: message.channelId, userId: message.author?.id,
     scope, query: intentText,
@@ -1033,12 +1041,16 @@ async function generateAIReply(message, userText, options = {}) {
   };
   const recent = includeContext && includeHistory
     ? await lookupConversation({
-        ...lookup, liveChat: true, recall: false, excludeMessageIds: shown,
+        ...lookup, liveChat: true, recall: false, historyIds,
         maxChars: Math.floor(remaining * (recalling ? 0.3 : 0.55)),
       })
     : { recent: [], chars: 0 };
   remaining -= recent.chars;
   const history = recent.recent;
+  const visible = scene.visible.filter(e => !e.isSelf || !historyIds.has(e.messageId));
+  const groupBlock = buildGroupContextBlock(visible);
+  const groupContextSize = visible.length;
+  remaining += scene.block.length - groupBlock.length;
   const conversation = recalling && scope.kind !== "guild"
     ? await lookupConversation({
         ...lookup, recall: true, recallOnly: true,
@@ -1047,16 +1059,8 @@ async function generateAIReply(message, userText, options = {}) {
       })
     : { block: "", hits: 0, chars: 0 };
   remaining -= conversation.chars;
-  let turns = [...history, { role: "user", content: userTurn }];
 
-  // System-prompt assembly is ordered most-stable → most-volatile so the
-  // prefix stays byte-identical across calls and stays cache-eligible
-  // (DeepSeek context caching keys on the longest shared prefix). Order:
-  //   1. persona template (per AI plan, changes only on /ai-tier)
-  //   2. emoji table     (per bot session — memoized, same string every call)
-  //   3. familiarity      (per-guild, drifts slowly as talk counts grow)
-  //   3b. guild profile, then the speaker's user profile
-  // Live Discord text stays in user-role turns, outside the system prompt.
+  // Only stable instructions and session catalogs precede the history.
   let persona = personaOverride || tierConfig.persona;
 
   const emojiMap = buildEmojiMap(
@@ -1083,17 +1087,15 @@ async function generateAIReply(message, userText, options = {}) {
   // profile and — for an explicit imitation — their real recent messages as
   // verbatim voice samples. Without this the profile block only ever describes
   // the speaker, so imitation degrades to trait-list cosplay (it cosplays the
-  // labels instead of matching the voice). See target-context.js. The extra
-  // sample fetch only runs on imitation intent.
+  // labels instead of matching the voice). The extra samples share the same
+  // channel read as the live scene. See target-context.js.
   let targetCtxSize = 0;
   let targetBlock = "";
-  let imitationActive = false;
   let compareBlock = "";
   let compareCtxSize = 0;
   let detailBlock = "";
   let detailCtxSize = 0;
   if (includeContext) {
-    imitationActive = detectImitationIntent(intentText);
     const knownProfiles = AI_LONG_TERM_MEMORY_ENABLED && imitationActive
       ? listUserProfiles(message.guildId)
       : [];
@@ -1105,17 +1107,9 @@ async function generateAIReply(message, userText, options = {}) {
       imitationActive,
     );
     if (targets.length > 0) {
-      const samplesByUser = {};
-      if (imitationActive) {
-        for (const t of targets) {
-          samplesByUser[t.userId] = await fetchUserSamples(
-            access.channel,
-            t.userId,
-            message.id,
-            message.client?.user?.id,
-          );
-        }
-      }
+      const samplesByUser = samplesByAuthor(
+        sampleMessages, access.channel, targets.map(t => t.userId), message.client?.user?.id,
+      );
       const enriched = targets.map((t) => ({
         ...t,
         profile: AI_LONG_TERM_MEMORY_ENABLED
@@ -1176,11 +1170,9 @@ async function generateAIReply(message, userText, options = {}) {
   targetBlock = take(targetBlock);
   const profileBlock = AI_LONG_TERM_MEMORY_ENABLED && includeContext
     ? take(buildUserProfileBlock(getUserProfile(message.guildId, message.author?.id))) : "";
-  persona += take(rosterBlock);
-  if (AI_LONG_TERM_MEMORY_ENABLED && includeContext) {
-    persona += take(buildGuildProfileBlock(getGuildProfile(message.guildId)));
-  }
-  persona += profileBlock;
+  const familiarity = take(rosterBlock);
+  const guildBlock = AI_LONG_TERM_MEMORY_ENABLED && includeContext
+    ? take(buildGuildProfileBlock(getGuildProfile(message.guildId))) : "";
   if (personaSuffix) persona += `\n\n${personaSuffix}`;
   compareBlock = take(compareBlock);
   detailBlock = take(detailBlock);
@@ -1200,43 +1192,20 @@ async function generateAIReply(message, userText, options = {}) {
     }
   }
 
-  // Inject group context at the front (topic awareness); target block and reply
-  // block right before the user turn (closest to the request). We deliberately
-  // KEEP group context on imitation turns: the user wants "imitate me about the
-  // current topic" (e.g. comment on the football chat in my voice), so the
-  // topic must stay visible. Dropping any ongoing roleplay CHARACTER is the job
-  // of the target block's instruction, not of hiding the context.
-  if (groupBlock) {
-    turns = [{ role: "user", content: groupBlock }, ...turns];
-  }
-  // Skill material sits in front of the group context: it is background the
-  // story draws on, while the group context is the immediate scene.
+  // Changing evidence belongs after the reusable conversation prefix. Keep
+  // the quoted message and video closest to the question.
   const material = includeContext ? take(extraUserContext) : "";
-  if (material) {
-    turns = [{ role: "user", content: material }, ...turns];
-  }
-  if (compareBlock) {
-    turns.splice(turns.length - 1, 0, { role: "user", content: compareBlock });
-  }
-  if (targetBlock) {
-    turns.splice(turns.length - 1, 0, { role: "user", content: targetBlock });
-  }
-  if (detailBlock) {
-    turns.splice(turns.length - 1, 0, { role: "user", content: detailBlock });
-  }
-  if (conversation.block) {
-    turns.splice(turns.length - 1, 0, { role: "user", content: conversation.block });
-  }
-  if (provenanceBlock) {
-    turns.splice(turns.length - 1, 0, { role: "user", content: provenanceBlock });
-  }
-  if (replyBlock) {
-    turns.splice(turns.length - 1, 0, { role: "user", content: replyBlock });
-  }
-  // Outside the memory budget: it has its own cap and is what was asked about.
-  if (video) {
-    turns.splice(turns.length - 1, 0, { role: "user", content: video.block });
-  }
+  const context = [
+    !personaOverride && AI_PERSONA === DEFAULT_AI_PERSONA && situationHint(intentText),
+    familiarity, guildBlock, profileBlock, material, skillStatus,
+    groupBlock, compareBlock, targetBlock, detailBlock, conversation.block,
+    provenanceBlock, replyBlock, video?.block,
+  ];
+  const turns = [
+    ...history,
+    ...context.filter(Boolean).map(content => ({ role: "user", content })),
+    { role: "user", content: userTurn },
+  ];
 
   if (!current()) return null;
   const result = await runProviderChain(
@@ -1244,7 +1213,10 @@ async function generateAIReply(message, userText, options = {}) {
     turns,
     persona,
     Math.max(tierConfig.maxTokens, minTokens),
-    { screen: screenPersonaReply },
+    {
+      screen: screenPersonaReply,
+      deadlineMs: providerOptions.deadlineMs,
+    },
   );
   // Recheck private membership and shared recall before returning the reply.
   // Ordinary chat only needs the in-flight consent revision check.

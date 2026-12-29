@@ -6,7 +6,7 @@
 // join greeting) to @ her with exactly these questions, so the answer has to
 // be right.
 //
-// Three blocks go into the personaSuffix:
+// The manual and changelog are stable. Guild state follows chat history:
 //   1. help-knowledge.md — the static manual, written for members not devs.
 //   2. live status for THIS guild — tier, today's quota, schedules. Read from
 //      the same stores /ai-tier and /schedule use, so the numbers never drift
@@ -144,6 +144,10 @@ function buildGuildStatusBlock(guild) {
   ].join("\n");
 }
 
+function formatStatus(status) {
+  return ["<這個伺服器的現況>", status, "</這個伺服器的現況>"].join("\n");
+}
+
 function buildHelpBlock({ knowledge, status, changelog }) {
   return [
     "【說明書模式】",
@@ -161,9 +165,7 @@ function buildHelpBlock({ knowledge, status, changelog }) {
     knowledge,
     "</說明書>",
     "",
-    "<這個伺服器的現況>",
-    status,
-    "</這個伺服器的現況>",
+    ...(status ? [formatStatus(status)] : []),
     "",
     "<最近更新（新的在上面）>",
     changelog || "（沒有紀錄）",
@@ -179,9 +181,9 @@ module.exports = {
     return {
       personaSuffix: buildHelpBlock({
         knowledge: readKnowledge(),
-        status: buildGuildStatusBlock(message?.guild),
         changelog: readChangelog(),
       }),
+      skillStatus: formatStatus(buildGuildStatusBlock(message?.guild)),
       minTokens: HELP_MIN_TOKENS,
       minReplyChars: HELP_MIN_REPLY_CHARS,
       providerOptions: { deepSeek: { reasoningEffort: HELP_REASONING_EFFORT } },
