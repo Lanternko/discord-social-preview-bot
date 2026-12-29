@@ -1,5 +1,6 @@
 const memoryPrefs = require("./memory-preferences");
-const fs = require("node:fs");
+const { statement, withTransaction } = require("./storage/database");
+const { readGuild, writeGuild, insertContext } = require("./storage/profiles");
 const path = require("node:path");
 const {
   mergeEvidenceNewest,
@@ -9,7 +10,6 @@ const {
 } = require("./user-profile-store");
 
 const STORE_PATH = path.join(__dirname, "..", "data", "guild-profiles.json");
-const BAK_PATH = STORE_PATH + ".bak";
 
 const OBSERVATION_MAX_LEN = 120;
 const PROFILE_PROMPT_MAX_LEN = 300;
@@ -31,35 +31,6 @@ const GUILD_ITEM_TEXT_MAX_LEN = 30;
 // Shorter than the user 120 d: a group's topics turn over with seasons,
 // patches and whatever game is hot — a person's temperament doesn't.
 const GUILD_ITEM_STALE_MS = 60 * 24 * 60 * 60 * 1000;
-
-let cache = null;
-
-function load() {
-  if (cache !== null) return cache;
-  try {
-    const raw = fs.readFileSync(STORE_PATH, "utf8");
-    const parsed = JSON.parse(raw);
-    cache = parsed && typeof parsed === "object" ? parsed : {};
-  } catch (err) {
-    if (err.code !== "ENOENT") {
-      console.warn(`[guild-profiles] failed to read ${STORE_PATH}: ${err.message}`);
-    }
-    cache = {};
-  }
-  return cache;
-}
-
-function save() {
-  const data = cache ?? {};
-  const dir = path.dirname(STORE_PATH);
-  fs.mkdirSync(dir, { recursive: true });
-  try {
-    fs.copyFileSync(STORE_PATH, BAK_PATH);
-  } catch (_) {}
-  const tmp = STORE_PATH + ".tmp";
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
-  fs.renameSync(tmp, STORE_PATH);
-}
 
 function clampConfidence(val) {
   if (typeof val !== "number" || !Number.isFinite(val)) return 0.5;
@@ -85,10 +56,9 @@ function makeEmptyEntry(guildName) {
   };
 }
 
-function getGuildProfile(guildId) {
+function getGuildProfile(guildId, { includePending = true } = {}) {
   if (!guildId) return null;
-  const data = load();
-  return data[guildId] ?? null;
+  return readGuild(guildId, includePending);
 }
 
 // Rows are group-context rows ({ line, messageId, at, displayName }) or plain
@@ -113,8 +83,7 @@ function appendPendingContext(guildId, guildName, contextRows) {
   if (!guildId) return;
   if (!Array.isArray(contextRows) || contextRows.length === 0) return;
 
-  const data = load();
-  const entry = data[guildId] || makeEmptyEntry(guildName);
+  const entry = readGuild(guildId) || makeEmptyEntry(guildName);
   if (guildName) entry.name = guildName;
   if (!entry.pendingContexts) entry.pendingContexts = [];
 
@@ -133,14 +102,16 @@ function appendPendingContext(guildId, guildName, contextRows) {
   }
   if (lines.length === 0) return;
 
-  entry.pendingContexts.push({
+  const snapshot = {
     text: lines.map((l) => l.text).join("\n"),
     lines,
     at: Date.now(),
+  };
+  entry.updatedAt = snapshot.at;
+  withTransaction(() => {
+    writeGuild(guildId, entry);
+    insertContext(guildId, snapshot);
   });
-  entry.updatedAt = Date.now();
-  data[guildId] = entry;
-  save();
 }
 
 function getPendingContexts(guildId) {
@@ -150,13 +121,13 @@ function getPendingContexts(guildId) {
 
 function clearPendingContexts(guildId) {
   if (!guildId) return;
-  const data = load();
-  const entry = data[guildId];
+  const entry = readGuild(guildId, false);
   if (!entry) return;
-  entry.pendingContexts = [];
-  entry.lastExtractedAt = Date.now();
-  entry.updatedAt = Date.now();
-  save();
+  entry.lastExtractedAt = entry.updatedAt = Date.now();
+  withTransaction(() => {
+    statement("DELETE FROM pending_contexts WHERE guild_id=?").run(guildId);
+    writeGuild(guildId, entry);
+  });
 }
 
 // Erasure: drop one person's lines from the excerpts waiting to be
@@ -165,7 +136,7 @@ function clearPendingContexts(guildId) {
 // namesake's transient excerpt is the safe direction here.
 function removeUserFromPendingContexts(guildId, userId, knownNames = []) {
   if (!guildId || !userId) return 0;
-  const entry = load()[guildId];
+  const entry = readGuild(guildId);
   if (!entry || !Array.isArray(entry.pendingContexts)) return 0;
   const names = new Set(knownNames.filter(Boolean).map(String));
   const isTheirs = (l) =>
@@ -186,38 +157,30 @@ function removeUserFromPendingContexts(guildId, userId, knownNames = []) {
     }
   }
   if (removed === 0) return 0;
-  entry.pendingContexts = kept;
   entry.updatedAt = Date.now();
-  save();
+  withTransaction(() => {
+    writeGuild(guildId, entry);
+    statement("DELETE FROM pending_contexts WHERE guild_id=?").run(guildId);
+    for (const snap of kept) insertContext(guildId, snap);
+  });
   return removed;
 }
 
 function deleteGuildProfile(guildId) {
-  if (!guildId) return false;
-  const data = load();
-  if (!(guildId in data)) return false;
-  delete data[guildId];
-  save();
-  return true;
+  return Boolean(guildId && statement("DELETE FROM guild_profiles WHERE guild_id=?").run(guildId).changes);
 }
 
 function listGuildIds() {
-  return Object.keys(load());
+  return statement("SELECT guild_id FROM guild_profiles").all().map(row => row.guild_id);
 }
 
-// See user-profile-store.scrubBackup: the .bak must not outlive an erasure.
-function scrubBackup() {
-  try {
-    fs.copyFileSync(STORE_PATH, BAK_PATH);
-  } catch (_) {}
-}
+function scrubBackup() {}
 
 function appendObservations(guildId, guildName, observations) {
   if (!guildId) return;
   if (!Array.isArray(observations) || observations.length === 0) return;
 
-  const data = load();
-  const entry = data[guildId] || makeEmptyEntry(guildName);
+  const entry = readGuild(guildId) || makeEmptyEntry(guildName);
   if (guildName) entry.name = guildName;
 
   const now = Date.now();
@@ -242,8 +205,7 @@ function appendObservations(guildId, guildName, observations) {
   }
 
   entry.updatedAt = now;
-  data[guildId] = entry;
-  save();
+  writeGuild(guildId, entry);
 }
 
 // A group trait is stable once it shows up at two moments far enough apart —
@@ -337,8 +299,7 @@ function guildProfileTextOf(entry, now = Date.now()) {
 // citing them); uncited ones carry over — see carryObservations.
 function setGuildProfileItems(guildId, items, consumed = null) {
   if (!guildId) return;
-  const data = load();
-  const entry = data[guildId];
+  const entry = readGuild(guildId, false);
   if (!entry) return;
   const now = Date.now();
   const clean = sanitizeGuildItems(items);
@@ -347,7 +308,7 @@ function setGuildProfileItems(guildId, items, consumed = null) {
   entry.profileAt = now;
   entry.observations = carryObservations(entry.observations, consumed);
   entry.updatedAt = now;
-  save();
+  writeGuild(guildId, entry);
 }
 
 function buildGuildProfileBlock(entry) {
@@ -386,12 +347,10 @@ function buildGuildProfileBlock(entry) {
   return lines.join("\n");
 }
 
-function flush() {
-  save();
-}
+function flush() {}
 
 function resetCacheForTests() {
-  cache = {};
+  if (process.env.XIBAO_DB_PATH === ":memory:") statement("DELETE FROM guild_profiles").run();
 }
 
 module.exports = {

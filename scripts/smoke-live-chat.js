@@ -8,6 +8,7 @@ const load = name => require(path.join(dir, "src", name));
 
 async function test() {
   process.chdir(dir);
+  process.env.XIBAO_DB_PATH = path.join(dir, "xibao.sqlite");
   fs.cpSync(path.resolve(__dirname, "../src"), path.join(dir, "src"), { recursive: true });
   fs.symlinkSync(path.resolve(__dirname, "../node_modules"), path.join(dir, "node_modules"), "junction");
   Object.assign(process.env, {
@@ -99,7 +100,7 @@ async function test() {
   const inspect = (id, text, extra) => generateAIReply(ask(id, text, extra), text);
   const replyTo = ref => ({ reference: { messageId: ref.id }, fetchReference: async () => ref });
   const turns = () => memory.getChannelAIHistory(channel.id);
-  const log = () => fs.readFileSync(memory.DISTILL_LOG_PATH, "utf8");
+  const log = () => JSON.stringify(load("storage/database").statement("SELECT * FROM channel_history").all());
 
   await run("1", "<@&88> 道歉");
   await run("1", "<@!99> 抽籤");
@@ -217,11 +218,11 @@ async function test() {
   save("1", "最近接話", { kind: "personal" });
   for (const [id, name] of [["1", "發言者記號"], ["2", "目標人物記號"]]) {
     profiles.appendPendingInteraction("g", id, name, "建立檔案", "");
-    profiles.getUserProfile("g", id).profile = name;
+    profiles.setConsolidatedProfile("g", id, name);
     profiles.clearPending("g", id);
   }
   guilds.appendPendingContext("g", "群組", ["建立檔案"]);
-  guilds.getGuildProfile("g").profile = "群組摘要記號";
+  load("storage/profiles").writeGuild("g", { ...guilds.getGuildProfile("g"), profile: "群組摘要記號" });
   guilds.clearPendingContexts("g");
   recordMessage("g", "3", "熟悉度記號");
   rows = [line("3", "此刻的主題")];
@@ -243,8 +244,8 @@ async function test() {
   assert.equal(previous[2].role, "assistant");
   assert.equal(previous[4].content, answer);
   assert.doesNotMatch(scene(), /這件事聽起來不錯/);
-  profiles.getUserProfile("g", "1").profile = "改變的發言者";
-  guilds.getGuildProfile("g").profile = "改變的摘要";
+  profiles.setConsolidatedProfile("g", "1", "改變的發言者");
+  load("storage/profiles").writeGuild("g", { ...guilds.getGuildProfile("g"), profile: "改變的摘要" });
   recordMessage("g", "7", "新增的群友");
   rows = [line("3", "出太陽了")];
   await run("1", "<@99> 後來呢");
@@ -339,10 +340,16 @@ async function test() {
   });
   assert.equal(turns().length, before);
   assert.doesNotMatch(log(), /送出途中停用/);
+  for (const name of load("storage/database").LEGACY_FILES) {
+    for (const suffix of [".json", ".json.bak"]) {
+      assert.equal(fs.existsSync(path.join(dir, "data", name + suffix)), false, name + suffix);
+    }
+  }
   console.log("Live chat, delivery, privacy, recall, priority and learning passed.");
 }
 
 test().finally(() => {
+  load("storage/database").closeDatabase();
   process.chdir(__dirname);
   fs.rmSync(dir, { recursive: true, force: true });
 });

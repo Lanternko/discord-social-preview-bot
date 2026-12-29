@@ -65,7 +65,7 @@ module.exports = {
 |---|---|---|
 | `fetchGroupContext` | **這個頻道**最後 15 句（tier 設定） | 本來就有 |
 | 群友熟悉度 roster | 誰在這個群講過多少話（名字＋發言量分級） | 本來就有 |
-| 群組長期印象 | `data/guild-profiles.json` 的摘要＋觀察（群內的梗） | 本來就有 |
+| 群組長期印象 | `guild_profiles` 的摘要＋觀察（群內的梗） | 本來就有 |
 | **【這個群最近的其他材料】** | 其他**還熱的房間**最近幾句 ＋ **群友的常聊話題** | 技能觸發時才抓 |
 
 最後一塊是 [src/ai/story-ingredients.js](../src/ai/story-ingredients.js)，2026-09-21 加的。之前故事只看得到「問她的那個頻道剛剛在吵什麼」，所以每則故事都長在當下那個梗上 —— 排程版沒這問題，因為它先掃整個 guild。
@@ -73,7 +73,7 @@ module.exports = {
 兩個收集器都刻意做得便宜：
 
 - **其他房間**：不掃全部頻道（排程版在最大的群掃 62 個，放在 25s 回覆路徑裡太慢）。`lastMessageId` 這個 snowflake 本身就編碼了「這個房間最後一次有人講話是什麼時候」，所以先從 cache 挑出 6 小時內還熱的前 4 個，**只 fetch 那 4 個**，而且是 `Promise.all`（不同頻道不同 rate-limit bucket，等於一次來回）。
-- **群友取向**：`data/user-profiles.json` 早就有，是觀察萃取器寫的。chain 平常只注入**說話者**的 profile，故事要的是**全體演員**的。取的是 profile 裡的 `常聊話題` 欄位而不是整段截斷 —— 整段截斷會把預算花在「說話風格」上，把真正有用的話題切在半路。
+- **群友取向**：`user_profiles` 早就有，是觀察萃取器寫的。chain 平常只注入**說話者**的 profile，故事要的是**全體演員**的。取的是 profile 裡的 `常聊話題` 欄位而不是整段截斷 —— 整段截斷會把預算花在「說話風格」上，把真正有用的話題切在半路。
 
 素材走 **user turn**（`extraUserContext`，chain.js 注入在 group context 前面），不是 `personaSuffix` —— 那是使用者寫的 Discord 文字，不能進 system prompt。區塊自己標著「不寫故事就完全忽略」「不要直接複述」，因為寬偵測下它也會出現在不寫故事的那些回合。
 

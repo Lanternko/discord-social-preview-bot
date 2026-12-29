@@ -1,3 +1,4 @@
+process.env.XIBAO_DB_PATH = ":memory:";
 const assert = require("node:assert/strict");
 const { MessageFlags, ComponentType, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require("discord.js");
 const { extractPreviewLinks } = require("../src/url-routing");

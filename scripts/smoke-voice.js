@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+process.env.XIBAO_DB_PATH = ":memory:";
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");

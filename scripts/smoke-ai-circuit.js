@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+process.env.XIBAO_DB_PATH = ":memory:";
 // Smoke test for AI circuit breaker + provider result contract.
 // Exits non-zero on any assertion failure.
 //

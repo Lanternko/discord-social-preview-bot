@@ -1,3 +1,4 @@
+process.env.XIBAO_DB_PATH = ":memory:";
 const assert = require('node:assert/strict');
 const { ComponentType, ContainerComponent, MessageFlags, MessagePayload, Options } = require('discord.js');
 const { requestTranslation, requestTranslationWithRetry, protectTokens, normalizeTranslationOutput } = require('../src/ai/translation');

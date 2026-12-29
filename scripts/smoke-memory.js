@@ -6,6 +6,7 @@ const { execFileSync } = require("node:child_process");
 const { MessageFlags, ChannelType, PermissionsBitField } = require("discord.js");
 const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "xibao-memory-"));
 process.chdir(dir);
+process.env.XIBAO_DB_PATH = path.join(dir, "xibao.sqlite");
 Object.assign(process.env, {
   DISCORD_TOKEN: "test", DEEPSEEK_API_KEY: "dummy", AI_PROVIDER: "deepseek",
   AI_PEAK_PREFER_FALLBACK: "false", AI_SEMANTIC_SEARCH: "true",
@@ -121,11 +122,9 @@ async function test() {
   assert.equal(calls.length, 3);
   assert.doesNotMatch(JSON.stringify(calls.at(-1)), /東京車站|週五晚上/);
   save("1", "不留紀錄");
-  for (const suffix of ["", ".bak"]) {
-    const log = fs.readFileSync(memory.DISTILL_LOG_PATH + suffix, "utf8");
-    assert.doesNotMatch(log, /不留紀錄|上次約在|週五晚上/);
-    assert.match(log, /車站的秘密/);
-  }
+  const log = JSON.stringify(load("storage/database").statement("SELECT * FROM channel_history").all());
+  assert.doesNotMatch(log, /不留紀錄|上次約在|週五晚上/);
+  assert.match(log, /車站的秘密/);
   assert.equal(profiles.appendPendingInteraction("g", "1", "甲", "拒絕", "好"), false);
   familiarity.recordMessage("g", "1", "甲");
   assert.equal(familiarity.getFamiliarityRoster("g").length, 0);

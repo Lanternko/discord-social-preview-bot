@@ -2,11 +2,18 @@
 
 ## 設定、事件與搜尋
 
-- `/memory off` 先保存本伺服器的拒絕設定，再執行個人刪除流程。個人歷史、參與的小組問答、本人事件、待整理資料及活躍度一併清除。停用時仍可即時聊天。再次開啟以時間戳排除停用期間的舊訊息。設定在 `data/memory-preferences.json`，不隨 `forget-me` 移除，伺服器資料整批清除時一併移除。
+- `/memory off` 在同一筆交易內保存本伺服器的拒絕設定並刪除個人資料。個人歷史、參與的小組問答、本人事件、待整理資料及活躍度一併清除。停用時仍可即時聊天。再次開啟以時間戳排除停用期間的舊訊息。設定在 `memory_preferences`，不隨 `forget-me` 移除，伺服器資料整批清除時一併移除。
 - `/memory event text:週六下午兩點車站集合` 只收明確提交的 1～240 字，沿用原頻道的紀錄上限及期限。討論串有自己的頻道 ID。詢問「之前的共同事件有哪些？」可回想；跨頻道請用 `/memory search query:集合 channel:#旅遊 events:true`。不推算成員的交友關係。
 - `/memory search` 預設只查本人個人問答，選 events 只查共同事件。指定單一文字或公告頻道時，查詢前和送出前都重新讀取頻道和成員權限，要求本人及 Bot 皆有查看頻道和讀歷史權限。討論串僅限在該串查。失敗時拒絕，結果僅本人可見。故事、排程回顧若跨頻道，只採用全員可讀且無個別拒絕讀取的來源。
 - [本機語意搜尋](../src/ai/semantic-search.js) 使用量化的 multilingual MiniLM。先按權限、範圍與過期時間篩選，文字搜尋沒命中才比較最新 24 筆以內的短片段。餘弦相似度至少 0.52 才補一筆，標為近似。忙碌、模型缺失或逾時（4.5 秒）就沿用文字檢索。無人際關係建模、額外生成呼叫或持久化向量。
 - 私密搜尋只列命中項目，不經生成模型，回傳最多 3 筆、1,800 字元，仍受主機更低上限限制。安裝及測試見[測試說明](scripts.md)。
+
+## SQLite 與刪除範圍
+
+- [資料庫](../src/storage/database.js) 預設位於 `data/xibao.sqlite`，Discord ID 全部以文字儲存。每個人的摘要、細節、歷史版本和拒用綽號放在同一列。待整理互動、被引用者、別名證據及群組待整理片段另存，日常寫入只更新相關列。發言次數逐筆累加。
+- [個人刪除](../src/data-erasure.js) 涵蓋本人檔案、直接及旁聽互動、小組與引用來源問答、本人事件、熟悉度、海巡、群組待整理發言、其他人的別名證據及混合來源快照。引用來源可追溯的新互動也會一併移除。舊版群聊片段沒有 ID 時沿用顯示名稱比對。
+- 任何 SQLite 步驟失敗，資料與停用偏好一起回滾。最外層提交後才清除受影響頻道的即時歷史、伺服器別名緩衝，並遞增版本，讓進行中的生成或萃取放棄舊結果。整群清除在同一交易刪除所有 SQLite 資料，再處理低頻 JSON 設定及排程。
+- 啟動及每日清理過期資料。海巡紀錄與排程來源快照各保留七天。舊 JSON、舊備份和手動快照不會跟著資料庫刪除，升級後須依[部署流程](deploy.md#離線遷移至-sqlite)處置。
 
 ## 即時群聊與送出
 
@@ -33,7 +40,7 @@
 
 這是回想時的檢索界線。頻道裡的回覆仍對頻道成員可見。平常聊天可依方案讀當下頻道前文，既有成員印象及群組摘要仍以伺服器為界。問答查詢不索引任意群聊。[意圖判斷](../src/ai/chat/intent.js)只在明確詢問記憶、指向過去對話或查共同事件時補查歷史。「我上次吃拉麵超好吃」「他之前也遇過」「剛剛說過了」仍是日常聊天。即使提及他人或查無資料，也保留現場與近期問答。
 
-[記錄與刪除](../src/ai/memory.js) 沿用 ai-turn-log.json，每頻道最多 500 筆發言（每組問答兩筆），預設保存 90 天，查詢先排除過期資料。一般聊天只看短期視窗。開啟長期記憶時，明確回想才檢索保留的問答。忘記成員會連同包含該成員的小組問答與備份一起清除。
+[記錄與刪除](../src/ai/memory.js) 使用 `exchanges`、`exchange_members` 及 `channel_events`，每頻道最多 500 筆發言（每組問答兩筆），預設保存 90 天，查詢先排除過期資料。一般聊天只看短期視窗。開啟長期記憶時，明確回想才檢索保留的問答。超過上限時優先移除最舊的完整問答或事件，保留的發言數可能略少於 500。
 
 [文字搜尋](../src/ai/memory-search.js) 做簡繁與大小寫正規化，最多八個關鍵詞，四字以上的非純數字詞允許一個字的增刪改。按相關性排序，同分優先近期。只送命中處附近的片段，引用使用 user 角色，不新增模型呼叫。一般回想取最新細節，指定主題優先找舊命中項。
 
@@ -53,7 +60,7 @@
 
 ## Long-term memory (evidence pipeline)
 
-Per-user profiles in `data/user-profiles.json` ([user-profile-store.js](../src/user-profile-store.js)), built by [observation-extractor.js](../src/ai/observation-extractor.js). Flow: pending interactions → LLM 萃取 observations → LLM consolidation 成結構化條目. Log prefixes: `[observation-extractor]`, `[consolidate]`, `[backlog-sweep]`, `[alias]`.
+Per-user profiles in `user_profiles` ([user-profile-store.js](../src/user-profile-store.js)), built by [observation-extractor.js](../src/ai/observation-extractor.js). Flow: pending interactions → LLM 萃取 observations → LLM consolidation 成結構化條目. Log prefixes: `[observation-extractor]`, `[consolidate]`, `[backlog-sweep]`, `[alias]`.
 
 **Two intake paths, one Discord messageId each.** `direct` = the user @ed 西寶 and got an AI reply. `passive` = the user's line sat in the last 3 group-context rows when *someone else* triggered 西寶 (`getPersonalMemoryContextEntries` in chain.js). Dedup is **by messageId only, never by text** — repeating the same sentence across messages can itself be a trait; the same message scooped twice is the only certain duplicate. Backlog is capped at `PENDING_MAX_COUNT` (60, oldest dropped).
 

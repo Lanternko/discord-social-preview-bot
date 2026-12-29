@@ -150,6 +150,8 @@ const {
 } = require("./rate-limiter");
 
 const PERSONAL_CONTEXT_MEMORY_COUNT = 3;
+// Prompt rendering needs profiles and alias evidence, never raw extraction queues.
+const PROMPT_PROFILE = { includePending: false };
 const GUILD_KEY_REJECTED_NOTICE =
   "-# ⚠️ 這個伺服器設定的 DeepSeek 金鑰被拒絕了（無效或餘額不足），我先用入門方案回覆。管理員可以用 `/ai-key set` 換一把，或儲值後等我自動恢復（約 6 小時內）。";
 
@@ -158,7 +160,7 @@ const GUILD_KEY_REJECTED_NOTICE =
 function withConfirmedAliases(guildId, roster) {
   if (!AI_LONG_TERM_MEMORY_ENABLED) return roster;
   return roster.map((r) => {
-    const aliases = r.userId ? confirmedAliases(getUserProfile(guildId, r.userId)) : [];
+    const aliases = r.userId ? confirmedAliases(getUserProfile(guildId, r.userId, PROMPT_PROFILE)) : [];
     return aliases.length > 0 ? { ...r, aliases } : r;
   });
 }
@@ -1097,7 +1099,7 @@ async function generateAIReply(message, userText, options = {}) {
   let detailCtxSize = 0;
   if (includeContext) {
     const knownProfiles = AI_LONG_TERM_MEMORY_ENABLED && imitationActive
-      ? listUserProfiles(message.guildId)
+      ? listUserProfiles(message.guildId, PROMPT_PROFILE)
       : [];
     const targets = resolveTargets(
       message,
@@ -1113,7 +1115,7 @@ async function generateAIReply(message, userText, options = {}) {
       const enriched = targets.map((t) => ({
         ...t,
         profile: AI_LONG_TERM_MEMORY_ENABLED
-          ? profileTextOf(getUserProfile(message.guildId, t.userId)) || null
+          ? profileTextOf(getUserProfile(message.guildId, t.userId, PROMPT_PROFILE)) || null
           : null,
       }));
       targetBlock = buildTargetContextBlock(enriched, {
@@ -1131,7 +1133,7 @@ async function generateAIReply(message, userText, options = {}) {
         roster,
         groupEntries: liveContextEntries,
         profileTextFor: (userId) => {
-          const entry = getUserProfile(message.guildId, userId);
+          const entry = getUserProfile(message.guildId, userId, PROMPT_PROFILE);
           const outline = profileTextOf(entry);
           const extra = topDetailsText(entry, 2, outline);
           return extra ? `${outline}\n細節：${extra}` : outline;
@@ -1152,7 +1154,7 @@ async function generateAIReply(message, userText, options = {}) {
       const add = (userId, name, self) => {
         if (!userId || seen.has(userId)) return;
         seen.add(userId);
-        const entry = getUserProfile(message.guildId, userId);
+        const entry = getUserProfile(message.guildId, userId, PROMPT_PROFILE);
         if (!entry) return;
         // On a recall question about someone else, the speaker's own pool
         // stays relevance-only.
@@ -1169,10 +1171,10 @@ async function generateAIReply(message, userText, options = {}) {
 
   targetBlock = take(targetBlock);
   const profileBlock = AI_LONG_TERM_MEMORY_ENABLED && includeContext
-    ? take(buildUserProfileBlock(getUserProfile(message.guildId, message.author?.id))) : "";
+    ? take(buildUserProfileBlock(getUserProfile(message.guildId, message.author?.id, PROMPT_PROFILE))) : "";
   const familiarity = take(rosterBlock);
   const guildBlock = AI_LONG_TERM_MEMORY_ENABLED && includeContext
-    ? take(buildGuildProfileBlock(getGuildProfile(message.guildId))) : "";
+    ? take(buildGuildProfileBlock(getGuildProfile(message.guildId, PROMPT_PROFILE))) : "";
   if (personaSuffix) persona += `\n\n${personaSuffix}`;
   compareBlock = take(compareBlock);
   detailBlock = take(detailBlock);
@@ -1259,7 +1261,7 @@ async function generateAIReply(message, userText, options = {}) {
           { content: answer, messageId, userId: message.client?.user?.id, displayName: message.client?.user?.username || "西寶" },
         );
         if (AI_LONG_TERM_MEMORY_ENABLED) {
-          learnFromReply(message, displayName, userText, answer, personal, learningEntries);
+          learnFromReply(message, displayName, userText, answer, personal, learningEntries, [...sourceIds]);
         }
       });
     }
@@ -1289,13 +1291,14 @@ async function generateAIReply(message, userText, options = {}) {
   return null;
 }
 
-function learnFromReply(message, displayName, userText, answer, personal, learningEntries) {
+function learnFromReply(message, displayName, userText, answer, personal, learningEntries, sourceIds) {
   const guildId = message.guildId;
   const userId = message.author?.id;
   if (guildId && userId && personal) {
     appendPendingInteraction(guildId, userId, displayName, userText, answer, {
       messageId: message.id,
       source: "direct",
+      sourceIds,
       at: message.createdTimestamp,
     });
     maybeExtractObservations(guildId, userId, displayName, runMemoryChain).catch(() => {});

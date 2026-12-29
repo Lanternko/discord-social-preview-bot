@@ -40,6 +40,23 @@ done
 
 核對 cron 指向此目錄的腳本、排程服務狀態、執行檔、完整參數和工作目錄。排程存在不保證服務正常。舊筆記所稱「watchdog 停用」已過時，維護前重新查證。腳本會重啟或終止重複程序，不能用來檢查狀態。只有經授權要停機維護時才暫停相應排程，記下原狀並於結束後恢復及驗證。
 
+### 離線遷移至 SQLite
+
+首次從 JSON 版本升級時，在一般發布步驟的快轉與重新啟動之間安排離線維護。先取得停機與遷移授權，暫停已核對的 watchdog，僅停止目標 Bot，確認沒有其他寫入者，並保留受限的回退副本。使用 Node 24 以上版本。
+
+1. 確認資料目錄正確。工具讀取 `memory-preferences.json`、`ai-turn-log.json`、`user-profiles.json`、`guild-profiles.json`、`familiarity.json`、`repost-police.json`、`message-provenance.json`。未建立的類別視為空，七份全缺或檔案無法解析會停止。先核對既有檔案清單，特別確認停用設定沒有遺失。
+2. 預演會在記憶體建表並完整核對，不建立磁碟資料庫。確認預演統計後再執行單筆交易匯入與驗證。以下命令適用於預設路徑，逐步確認結果後再執行下一步。
+
+```bash
+node scripts/migrate-to-sqlite.js --data-dir ./data --dry-run
+node scripts/migrate-to-sqlite.js --data-dir ./data --verify
+node scripts/migrate-to-sqlite.js --data-dir ./data --verify
+```
+
+3. 第一次 `--verify` 在提交前比較各表筆數、停用與重啟時間、問答配對、成員、別名證據、各類檔案及來源，再做外鍵和完整性檢查。第二次應顯示 `imported=false`、`verified=true`，只重讀核對。若失敗，保持服務停止，查明原因。不要用舊快照覆蓋已有寫入的資料庫。
+4. 自訂資料庫路徑時，省略 `--data-dir` 並以程序環境明確設定與 Bot 相同的 `XIBAO_DB_PATH`。工具不讀取 `.env`。測試才使用 `--force`。全新安裝不需匯入。若專案資料目錄或資料庫旁有舊檔卻沒有匯入紀錄，Bot 會停止啟動，避免遺漏停用名單。
+5. 驗證後才恢復 watchdog 並核對新程序。遷移工具保留原 JSON 和 `.bak`，人工確認後依留存政策移至受限封存或清除。恢復寫入後不再拿舊檔與新資料庫比對。若需回退，先停寫並保全最新資料和停用、刪除紀錄，避免直接回用過期的 JSON。WAL 模式下不要單獨複製執行中的主檔，應使用 SQLite 備份或先正常關閉所有連線。
+
 ### Redeploy after merging
 
 1. 確認已授權正式發布、指定版本與回退範圍。在獨立工作樹用該版本執行 `npm ci`、`npm test`。測試會寫入相對於工作目錄的資料，禁止在正式目錄測試。預演使用隔離資料與測試 Bot，禁止在共用目錄切換分支。
@@ -81,11 +98,11 @@ grep 'chain exhausted' bot.log   # AI chain drained for every mention
 
 The privacy policy states these numbers; the code that keeps them true is [src/data-retention.js](../src/data-retention.js) (daily sweep, also runs at startup) and [src/data-erasure.js](../src/data-erasure.js). Grep `[retention]`.
 
-- **Turn log** (`data/ai-turn-log.json`): turns older than `AI_TURN_LOG_RETENTION_DAYS` (90) are pruned.
-- **Repost records** (`data/repost-police.json`): sightings older than 7 days (`REPOST_WINDOW_MS`) are pruned; `/repost-police` off deletes the guild's records at once.
+- **Turn log** (`exchanges`, `channel_events`): turns older than `AI_TURN_LOG_RETENTION_DAYS` (90) are pruned.
+- **Repost records** (`repost_sightings`): sightings older than 7 days (`REPOST_WINDOW_MS`) are pruned; `/repost-police` off deletes the guild's records at once.
 - **One-time repost history**: put approved guild channel IDs (one per line) in `data/repost-police.json.request` before restart. The bot consumes it once, indexes supported links from the last seven days without posting, and logs per-channel totals under `[repost-history]`. A failed channel requires a new request.
 - **Guilds the bot left**: `guildDelete` only records the time in `data/guild-departures.json`; the sweep erases that guild's data `GUILD_DATA_RETENTION_DAYS` (30) later, after re-checking the bot is still not a member. Rejoining cancels it. Guilds that left while the bot was down are picked up by comparing the stores against the guild list at sweep time — **so the first sweep after this ships starts the 30-day clock for every guild the bot has ever left.**
-- **`.bak` files** are overwritten with the post-erasure state whenever something is erased.
+- **排程來源**保留七天。高頻資料已改由 SQLite 交易刪除，舊版 JSON 和 `.bak` 不再更新。低頻設定及排程維持 JSON，於整群交易提交後清除，若檔案操作失敗，離群清理會在下次掃描重試。
 - **`bot.log`**: rotated by logrotate, 14 days kept. Config: [scripts/bot-logrotate.conf](../scripts/bot-logrotate.conf). It is a user crontab line, **not installed by the repo** — add it once per host:
 
   ```cron

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+process.env.XIBAO_DB_PATH = ":memory:";
 // Smoke test for pure-function refactor verification.
 // Exits non-zero on any assertion failure. Run before AND after the refactor;
 // outputs must match.
@@ -204,17 +205,11 @@ function restoreFile(filePath, snapshot) {
   fs.writeFileSync(filePath, snapshot);
 }
 
-function withStoreFile(store, fn) {
-  const storePath = store.STORE_PATH || store.DISTILL_LOG_PATH;
-  const bakPath = `${storePath}.bak`;
-  const storeSnapshot = snapshotFile(storePath);
-  const bakSnapshot = snapshotFile(bakPath);
-  try {
-    fn();
-  } finally {
-    restoreFile(storePath, storeSnapshot);
-    restoreFile(bakPath, bakSnapshot);
-  }
+const { statement, resetDatabaseForTests } = require("../src/storage/database");
+const { readPairs } = require("../src/storage/history");
+function withTestDatabase(fn) {
+  resetDatabaseForTests();
+  try { fn(); } finally { resetDatabaseForTests(); }
 }
 
 console.log("help command");
@@ -1468,7 +1463,7 @@ it("recalls only retained pairs in the requested scope and erases membership", (
   assert.equal(wantsRecall("你记得我吗"), true);
   assert.equal(wantsRecall("明天要吃什麼"), false);
   assert.equal(wantsRecall("記得帶傘喔"), false);
-  withStoreFile(aiMemory, () => {
+  withTestDatabase(() => {
     aiMemory.resetDistillLogCacheForTests();
     aiMemory.aiConversationHistory.clear();
     const add = (id, kind, text) => {
@@ -1490,7 +1485,7 @@ it("recalls only retained pairs in the requested scope and erases membership", (
       add(null, { kind: "scheduled" }, "排程故事");
       assert.match(JSON.stringify(read({ recall: false }).recent), /排程故事/);
       assert.doesNotMatch(read().block, /排程故事/);
-      assert.doesNotMatch(fs.readFileSync(aiMemory.DISTILL_LOG_PATH + ".bak", "utf8"), /排程故事/);
+      assert.equal(readPairs("g", "ch").at(-1)[0].scope.kind, "scheduled");
       aiMemory.aiConversationHistory.clear(); // Cold session
       assert.equal(read({ recall: false }).recent.length, 0);
       assert.match(read({ query: "你記得我上次說的大阪拉綿店嗎" }).block, /舊版大阪拉麵店/);
@@ -1512,7 +1507,7 @@ it("recalls only retained pairs in the requested scope and erases membership", (
       assert.equal(read({ maxChars: 2 }).chars, 0);
       aiMemory.deleteUserTurns("g", "2");
       assert.equal(read({ scope: group }).hits, 0);
-      assert.doesNotMatch(fs.readFileSync(aiMemory.DISTILL_LOG_PATH + ".bak", "utf8"), /不公開|小組內容/);
+      assert.doesNotMatch(JSON.stringify(readPairs("g", "ch")), /不公開|小組內容/);
       assert.match(read().block, /大阪/);
       add("1", solo, "舊".repeat(800) + "長尾關鍵字");
       assert.match(read({ query: "上次說的長尾關鍵字" }).block, /長尾關鍵字/);
@@ -1539,8 +1534,8 @@ it("specific recall outranks 15 newer details, including a typo or simplified te
   assert.deepEqual(memoryDetails.selectRelevantDetails(entries, "Valoranx"), [entries[1], entries[0]]);
 });
 
-it("records prompt history in memory and durable distill log on disk", () => {
-  withStoreFile(aiMemory, () => {
+it("records prompt history in live memory and SQLite", () => {
+  withTestDatabase(() => {
     aiMemory.aiConversationHistory.clear();
     aiMemory.resetDistillLogCacheForTests();
     aiMemory.recordAITurn("c1", "user", "hello", 2, {
@@ -1552,12 +1547,11 @@ it("records prompt history in memory and durable distill log on disk", () => {
     assert.equal(history.length, 1);
     assert.deepEqual(history[0], { role: "user", content: "hello" });
 
-    const log = JSON.parse(fs.readFileSync(aiMemory.DISTILL_LOG_PATH, "utf8"));
-    assert.equal(log.channels.c1.guildId, "g1");
-    assert.equal(log.channels.c1.turns.length, 1);
-    assert.equal(log.channels.c1.turns[0].userId, "u1");
-    assert.equal(log.channels.c1.turns[0].displayName, "Alice");
-    assert.equal(log.channels.c1.turns[0].content, "hello");
+    const log = readPairs("g1", "c1").flat().filter(Boolean);
+    assert.equal(log.length, 1);
+    assert.equal(log[0].userId, "u1");
+    assert.equal(log[0].displayName, "Alice");
+    assert.equal(log[0].content, "hello");
     aiMemory.aiConversationHistory.clear();
     aiMemory.resetDistillLogCacheForTests();
   });
@@ -1579,8 +1573,7 @@ it("maps thresholds to tier names", () => {
 });
 
 console.log("familiarity.recordMessage / getFamiliarityRoster");
-// Use unique guildIds (timestamped) so tests never collide with real local
-// data/familiarity.json data the developer may have accumulated.
+// The smoke suite uses an isolated in-memory SQLite database.
 it("records and returns roster sorted by count desc with tier labels", () => {
   resetFamiliarityForTests();
   const g = "smoke-record-" + Date.now();
@@ -2289,7 +2282,7 @@ const profileStore = require("../src/user-profile-store");
 console.log("user-profile-store");
 
 function withProfileStore(fn) {
-  withStoreFile(profileStore, () => {
+  withTestDatabase(() => {
     profileStore.resetCacheForTests();
     fn();
     profileStore.resetCacheForTests();
@@ -3103,7 +3096,7 @@ it("selectBacklogUsers filters busy users, sorts starved-first, caps count", () 
 const guildStore = require("../src/guild-profile-store");
 
 function withGuildStore(fn) {
-  withStoreFile(guildStore, () => {
+  withTestDatabase(() => {
     guildStore.resetCacheForTests();
     fn();
     guildStore.resetCacheForTests();
@@ -3564,9 +3557,6 @@ it("a denied alias is dropped, blocks new evidence, and reaches the profile bloc
   });
 });
 memoryAsyncCases.push(["maybeExtractAliases batches, verifies, and records aliases", async () => {
-  const storePath = profileStore.STORE_PATH;
-  const snap = snapshotFile(storePath);
-  const bakSnap = snapshotFile(`${storePath}.bak`);
   profileStore.resetCacheForTests();
   aliasEx.resetAliasBuffersForTests();
   try {
@@ -3604,15 +3594,10 @@ memoryAsyncCases.push(["maybeExtractAliases batches, verifies, and records alias
   } finally {
     profileStore.resetCacheForTests();
     aliasEx.resetAliasBuffersForTests();
-    restoreFile(storePath, snap);
-    restoreFile(`${storePath}.bak`, bakSnap);
   }
 }]);
 
 memoryAsyncCases.push(["passive alias feed: per-channel buffers, guild gate, per-guild interval", async () => {
-  const storePath = profileStore.STORE_PATH;
-  const snap = snapshotFile(storePath);
-  const bakSnap = snapshotFile(`${storePath}.bak`);
   profileStore.resetCacheForTests();
   aliasEx.resetAliasBuffersForTests();
   try {
@@ -3643,15 +3628,10 @@ memoryAsyncCases.push(["passive alias feed: per-channel buffers, guild gate, per
   } finally {
     profileStore.resetCacheForTests();
     aliasEx.resetAliasBuffersForTests();
-    restoreFile(storePath, snap);
-    restoreFile(`${storePath}.bak`, bakSnap);
   }
 }]);
 
 memoryAsyncCases.push(["alias extraction backs off on empty batches and caps each guild per day", async () => {
-  const storePath = profileStore.STORE_PATH;
-  const snap = snapshotFile(storePath);
-  const bakSnap = snapshotFile(`${storePath}.bak`);
   profileStore.resetCacheForTests();
   aliasEx.resetAliasBuffersForTests();
   try {
@@ -3700,8 +3680,6 @@ memoryAsyncCases.push(["alias extraction backs off on empty batches and caps eac
   } finally {
     profileStore.resetCacheForTests();
     aliasEx.resetAliasBuffersForTests();
-    restoreFile(storePath, snap);
-    restoreFile(`${storePath}.bak`, bakSnap);
   }
 }]);
 
@@ -3731,8 +3709,6 @@ memoryAsyncCases.push(["memory gate: a skip spends no LLM call on aliases, trait
   const { resetGateForTests } = require("../src/ai/decisions");
   const guildStore = require("../src/guild-profile-store");
   const obsEx = require("../src/ai/observation-extractor");
-  const paths = [profileStore.STORE_PATH, `${profileStore.STORE_PATH}.bak`, guildStore.STORE_PATH, `${guildStore.STORE_PATH}.bak`];
-  const snaps = paths.map(snapshotFile);
   profileStore.resetCacheForTests();
   guildStore.resetCacheForTests?.();
   aliasEx.resetAliasBuffersForTests();
@@ -3799,7 +3775,6 @@ memoryAsyncCases.push(["memory gate: a skip spends no LLM call on aliases, trait
     console.log = origLog;
     resetGateForTests();
     aliasEx.resetAliasBuffersForTests();
-    paths.forEach((p, i) => restoreFile(p, snaps[i]));
     profileStore.resetCacheForTests();
     guildStore.resetCacheForTests?.();
   }
@@ -3821,23 +3796,15 @@ console.log("data erasure / retention");
   const repostStore = require("../src/repost-store");
 
   const STORE_FILES = [
-    profileStore.STORE_PATH,
-    `${profileStore.STORE_PATH}.bak`,
-    guildStore.STORE_PATH,
-    `${guildStore.STORE_PATH}.bak`,
-    aiMemory.DISTILL_LOG_PATH,
-    `${aiMemory.DISTILL_LOG_PATH}.bak`,
-    familiarityStore.STORE_PATH,
     scheduleStore.SCHEDULE_STORE_PATH,
     tierStore.TIER_STORE_PATH,
     languageStore.LANGUAGE_STORE_PATH,
     aiChatStore.AI_CHAT_STORE_PATH,
     guildKeyStore.STORE_PATH,
     departures.STORE_PATH,
-    provenanceStore.PROVENANCE_STORE_PATH,
-    repostStore.STORE_PATH,
   ];
   const resetAllStores = () => {
+    resetDatabaseForTests();
     profileStore.resetCacheForTests();
     guildStore.resetCacheForTests();
     aiMemory.resetDistillLogCacheForTests();
@@ -3950,20 +3917,12 @@ console.log("data erasure / retention");
       );
       assert.ok(profileStore.getUserProfile(H, "u-alice"));
       assert.equal(getFamiliarityRoster(H).length, 1);
-      const log = JSON.parse(fs.readFileSync(aiMemory.DISTILL_LOG_PATH, "utf8"));
-      assert.deepEqual(log.channels["c-g"].turns.map((t) => t.content), ["bob-text", "reply-to-bob"]);
-      assert.equal(log.channels["c-h"].turns.length, 1);
-
-      // Nothing of hers survives on disk for guild G — backups included.
-      const turnFiles = readIfExists(aiMemory.DISTILL_LOG_PATH) + readIfExists(`${aiMemory.DISTILL_LOG_PATH}.bak`);
-      assert.doesNotMatch(turnFiles, /alice-secret-text|reply-to-alice/);
-      for (const f of [guildStore.STORE_PATH, `${guildStore.STORE_PATH}.bak`]) {
-        assert.doesNotMatch(readIfExists(f), /alice-context-line/, f);
+      assert.deepEqual(readPairs(G, "c-g").flat().map(t => t.content), ["bob-text", "reply-to-bob"]);
+      assert.equal(readPairs(H, "c-h").length, 1);
+      assert.doesNotMatch(JSON.stringify(statement("SELECT * FROM pending_contexts WHERE guild_id=?").all(G)), /alice-context-line/);
+      for (const table of ["user_profiles", "familiarity", "pending_interactions"]) {
+        assert.equal(statement(`SELECT 1 FROM ${table} WHERE guild_id=? AND user_id=?`).get(G, "u-alice"), undefined);
       }
-      for (const f of [profileStore.STORE_PATH, `${profileStore.STORE_PATH}.bak`]) {
-        assert.equal(JSON.parse(fs.readFileSync(f, "utf8"))[G]["u-alice"], undefined, f);
-      }
-      assert.equal(JSON.parse(fs.readFileSync(familiarityStore.STORE_PATH, "utf8"))[G]["u-alice"], undefined);
     });
   });
 
@@ -4030,10 +3989,8 @@ console.log("data erasure / retention");
       aiMemory.recordDistillTurn("c-mix", "user", "fresh", { guildId: "g" });
 
       assert.equal(aiMemory.pruneExpiredDistillTurns(90 * DAY_MS, now), 2);
-      const after = JSON.parse(fs.readFileSync(aiMemory.DISTILL_LOG_PATH, "utf8"));
-      assert.equal(after.channels["c-old"], undefined);
-      assert.deepEqual(after.channels["c-mix"].turns.map((t) => t.content), ["fresh"]);
-      assert.doesNotMatch(readIfExists(`${aiMemory.DISTILL_LOG_PATH}.bak`), /old-too/);
+      assert.deepEqual(readPairs("g", "c-old"), []);
+      assert.deepEqual(readPairs("g", "c-mix").map(([t]) => t.content), ["fresh"]);
       assert.equal(aiMemory.pruneExpiredDistillTurns(90 * DAY_MS, now), 0, "nothing left to prune");
       assert.equal(aiMemory.AI_TURN_LOG_RETENTION_MS, 90 * DAY_MS, "default is 90 days");
     });
