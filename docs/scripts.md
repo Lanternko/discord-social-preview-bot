@@ -14,7 +14,9 @@
 
 ## 記憶功能
 
-`npm run test:memory` 在臨時目錄用合成訊息測試刪除、停用、重啟、事件、撤權與語意門檻。要測試真實本機模型，在 `npm ci` 後執行 `npm run memory:setup`，再執行 `TEST_MEMORY_MODEL=true npm run test:memory`。模型存放在 node_modules 的快取中，每次重裝相依套件後需重跑設定。校驗值與固定版本見 [setup-memory-model.js](../scripts/setup-memory-model.js)。
+`npm run test:memory` 在臨時目錄用合成訊息測試刪除、停用、重啟、事件、撤權、改寫逾時與查詢資料邊界。
+
+`npm run eval:recall` 執行[離線召回評測](../scripts/eval-recall.js)，已納入 `npm test`。100 題有答案的查詢在接近 500 筆發言的同一頻道內競爭，分項計算前三名包含正解的比例。另有 20 題權限、期限與刪除測試，要求零洩漏。輸出本機 p50 和 p95 毫秒數，p95 須低於 50 ms。支援 FTS5 的主機也會另測純 JavaScript 路徑。數字只代表合成測試，未包含 Discord 或模型的網路延遲。
 
 ## `npm test` runs all of them
 

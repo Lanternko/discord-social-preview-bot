@@ -9,7 +9,7 @@ process.chdir(dir);
 process.env.XIBAO_DB_PATH = path.join(dir, "xibao.sqlite");
 Object.assign(process.env, {
   DISCORD_TOKEN: "test", DEEPSEEK_API_KEY: "dummy", AI_PROVIDER: "deepseek",
-  AI_PEAK_PREFER_FALLBACK: "false", AI_SEMANTIC_SEARCH: "true",
+  AI_PEAK_PREFER_FALLBACK: "false", AI_MEMORY_QUERY_REWRITE: "true",
 });
 process.env.AI_LONG_TERM_MEMORY_ENABLED = "true";
 
@@ -18,10 +18,14 @@ async function test() {
   fs.symlinkSync(path.resolve(__dirname, "../node_modules"), path.join(dir, "node_modules"), "junction");
   const load = name => require(path.join(dir, "src", name));
   const calls = [];
+  let onRewrite;
   global.fetch = async (_, opts) => {
-    calls.push(JSON.parse(opts.body).messages);
+    const body = JSON.parse(opts.body);
+    calls.push(body.messages);
+    const rewrite = body.messages[0].content.includes("將搜尋詞改寫");
+    if (rewrite) onRewrite?.(body);
     return { ok: true, headers: { get: () => null },
-      json: async () => ({ choices: [{ message: { content: "知道了" }, finish_reason: "stop" }] }) };
+      json: async () => ({ choices: [{ message: { content: rewrite ? '["城市花園"]' : "知道了" }, finish_reason: "stop" }] }) };
   };
   const prefs = load("memory-preferences");
   const memory = load("ai/memory");
@@ -99,17 +103,31 @@ async function test() {
   for (const override of [{ guildId: "x" }, { channelId: "b" }, { scope: { kind: "personal" } }]) {
     assert.equal((await memory.lookupConversation({ ...opts, ...override })).hits, 0);
   }
-  const near = await memory.lookupConversation({ ...opts, query: "沙灘聚會" }, async (_, rows) => {
-    assert.equal(rows.length, 1);
-    assert.doesNotMatch(rows.join(""), /車站/);
-    return [0.8];
-  });
-  assert.match(near.block, /語意近似/);
-  assert.equal((await memory.lookupConversation({ ...opts, query: "打電動" }, () => [0.1])).hits, 0);
-  if (process.env.TEST_MEMORY_MODEL === "true") {
-    const scores = await load("ai/semantic-search").semanticScores("出國度假", ["我打算去海外旅遊", "今天只吃水餃"]);
-    assert.ok(scores[0] > 0.52 && scores[1] < 0.52, String(scores));
-  }
+  const near = await memory.lookupConversation({ ...opts, query: "沙灘聚會" });
+  assert.match(near.block, /近似.*週五晚上/);
+  assert.equal((await memory.lookupConversation({ ...opts, query: "打電動" })).hits, 0);
+  const request = { ...opts, recallOnly: true, query: "你還記得浪花嗎" };
+  let rewrites = 0;
+  const rewrite = async words => {
+    assert.equal(words, "浪花");
+    rewrites++;
+    return ["大浪", "夕陽", "海邊", "車站"];
+  };
+  assert.equal((await memory.lookupConversation({ ...request, searchOnly: true }, rewrite)).hits, 0);
+  assert.equal((await memory.lookupConversation({ ...request, query: "你還記得海邊嗎" }, rewrite)).hits, 1);
+  assert.equal((await memory.lookupConversation({ ...request, query: "浪花" }, rewrite)).hits, 0);
+  assert.equal(rewrites, 0);
+  assert.match((await memory.lookupConversation(request, rewrite)).block, /週五晚上/);
+  assert.equal(rewrites, 1);
+  assert.equal((await memory.lookupConversation(request, async () => ["甲甲", "乙乙", "丙丙", "海邊"])).hits, 0);
+  assert.equal((await memory.lookupConversation(request, async () => { throw Error("offline"); })).hits, 0);
+  const { expandQuery } = load("ai/memory/retrieval");
+  assert.deepEqual(await expandQuery(["浪花"], () => new Promise(() => {}), 10), []);
+  const { rewriteRecallQuery } = load("ai/memory/query-rewrite");
+  await memory.lookupConversation(request, rewriteRecallQuery);
+  const sent = calls.pop();
+  assert.deepEqual(sent.filter(t => t.role === "user"), [{ role: "user", content: "浪花" }]);
+  assert.doesNotMatch(JSON.stringify(sent), /週五晚上|車站|秘密/);
   profiles.appendPendingInteraction("g", "1", "甲", "會被刪除", "好");
   familiarity.recordMessage("g", "1", "甲");
   assert.match(await run("1", "off"), /持續停用/);
@@ -136,10 +154,29 @@ async function test() {
   assert.equal(profiles.getUserProfile("g", "1"), null);
   save("1", "重新開始");
   assert.match(await run("1", "search", "重新開始"), /重新開始/);
+  save("1", "去年的安排" + "很久以前".repeat(100) + "到海外旅遊");
+  assert.match(await run("1", "search", "出國度假"), /海外旅遊/);
+  save("1", "城市花園的白玫瑰");
+  memory.aiConversationHistory.clear();
+  const beforeRewrite = calls.length;
+  let requestBody;
+  onRewrite = body => { requestBody = body; };
+  await ask("1", "你還記得園藝課嗎");
+  assert.equal(calls.length, beforeRewrite + 2);
+  assert.equal(requestBody.thinking.type, "disabled");
+  assert.equal(requestBody.max_tokens, 64);
+  assert.equal(requestBody.messages.length, 2);
+  assert.equal(requestBody.messages[1].content, "園藝課");
+  assert.match(JSON.stringify(calls.at(-1)), /白玫瑰/);
+  onRewrite = () => { denied = "1"; };
+  assert.equal(await ask("1", "你還記得園藝課嗎"), null);
+  assert.equal(calls.length, beforeRewrite + 3, "do not send retrieved content after revocation");
+  denied = null;
+  onRewrite = null;
   await run("1", "event", "週末種花");
-  const raced = await memory.lookupConversation({ ...opts, query: "園藝課" }, async () => {
+  const raced = await memory.lookupConversation({ ...request, query: "你還記得園藝課嗎" }, async () => {
     await run("1", "off");
-    return [0.9];
+    return ["種花"];
   });
   assert.equal(raced.hits, 0, "erasure invalidates in-flight retrieval");
   eraseGuildData("g");

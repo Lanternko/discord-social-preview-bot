@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { isForeignPost } = require('../src/translation-preview');
-const corpus = require('../docs/translation-real-tweets-2026-10-04.json');
+const corpus = require('../docs/archive/translation-evals/translation-real-tweets-2026-10-04.json');
 const controls = [
   { id: 'url-only', text: 'https://example.com', expectedDisplay: false },
   { id: 'tags-only', text: '#ブルアカ #BlueArchive @Blue_ArchiveJP', language: 'ja', expectedDisplay: false },

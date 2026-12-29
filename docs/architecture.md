@@ -8,7 +8,7 @@ CommonJS modules under `src/`. Entry point is [src/index.js](../src/index.js); e
 - Threads 圖卡 → [平台路由](../src/platforms/threads.js) 保留原預覽及結構化資料 → [防雷轉換](../src/spoiler-preview.js) → [外送](../src/discord-io.js) 檢查附件權限並呼叫[圖卡渲染器](../src/threads-card.js)。[翻譯按鈕](../src/translation-preview.js) 編輯原訊息時保留附件。
 - 提及西寶 → [解析提及](../src/ai/chat/mentions.js) → `generateAIReply` → `runProviderChain` → Discord 送出成功才寫入問答。[意圖](../src/ai/chat/intent.js)決定是否補查舊對話，[即時視窗](../src/ai/chat/live-context.js)核對訊息來源並裁切近期對話。按表情看[人格](persona.md#按表情reactions)，找人與回想看[記憶](memory.md)，回顧失敗看[供應商](ai-providers.md)。
 - 排程由 scheduler 派發。回覆既有故事或回顧時，先查 message-provenance 的來源紀錄。
-- 使用者可見的變更同步更新 [help-changelog.md](../src/ai/skills/help-changelog.md)。一般開發不需讀取翻譯評測 JSON，評測方法見[翻譯測試](translation-test.md)。
+- 使用者可見的變更同步更新 [help-changelog.md](../src/ai/skills/help-changelog.md)。一次性翻譯評測已[歸檔](archive/translation-evals/)，一般開發不需讀取 JSON，評測方法見[翻譯測試](translation-test.md)。
 
 ## 執行時行為
 
@@ -20,7 +20,7 @@ CommonJS modules under `src/`. Entry point is [src/index.js](../src/index.js); e
 - **瀏覽器** — 頁面探測和圖卡共用 [browser-pool](../src/browser-pool.js) 的 Chromium。每次工作新建並關閉獨立的 BrowserContext，圖卡維持離線。瀏覽器斷線後由下一次工作重建，閒置自動關閉。
 - **Message provenance** — [message-provenance.js](../src/message-provenance.js): pointer from each scheduled post (daily recap / bedtime story + its chat ingredients / its quiz) to what it was written from, as short snapshots in `provenance` and `provenance_sources` (7-day TTL). The scheduler records it after sending; when an `@西寶` reply chain (up to 3 hops) leads back to such a post, `generateAIReply` injects the sources ranked by overlap with the reply, so she answers from the originals instead of from her own summary. A source that is itself a post with provenance (recap → quiz → story) is followed one hop. Erased with the guild / member (data-erasure.js). Grep `[provenance]`.
 
-- 記憶開關與共同事件 → [memory-commands.js](../src/memory-commands.js)、[memory-preferences.js](../src/memory-preferences.js)。跨頻道檢查見 [memory-access.js](../src/memory-access.js)，本機近義檢索見 [semantic-search.js](../src/ai/semantic-search.js)。
+- 記憶開關與共同事件 → [memory-commands.js](../src/memory-commands.js)、[memory-preferences.js](../src/memory-preferences.js)。跨頻道檢查見 [memory-access.js](../src/memory-access.js)，本機混合檢索見[召回流程](../src/ai/memory/retrieval.js)。
 - **Repost backfill** — [repost-backfill.js](../src/repost-backfill.js)：依請求檔一次性回溯指定頻道七天內的歷史貼文連結並寫入海巡紀錄，沿用頻道權限與 opt-out 檢查。Grep `[repost-history]`。
 
 ## 模組索引
@@ -29,6 +29,10 @@ CommonJS modules under `src/`. Entry point is [src/index.js](../src/index.js); e
 
 | 任務 | 模組 |
 |---|---|
+| 指令 | [註冊](../src/discord/commands/registry.js)、[派發與說明](../src/discord/commands/dispatch.js)、[方案與金鑰](../src/discord/commands/ai-tier.js)、[管理](../src/discord/commands/admin.js)、[排程](../src/discord/commands/schedule.js)、[記憶](../src/discord/commands/memory.js) |
+| 聊天與模型鏈 | [上下文](../src/ai/chat/context-builder.js)、[供應商與排程鏈](../src/ai/providers/chain-builder.js)、[伺服器用量與視覺](../src/ai/providers/guild-chain.js)、[執行與對沖](../src/ai/providers/runner.js) |
+| 萃取與整理 | [提示](../src/ai/memory/prompts.js)、[證據](../src/ai/memory/evidence.js)、[個人萃取](../src/ai/memory/user-extractor.js)、[個人整理](../src/ai/memory/consolidation.js)、[群體萃取與整理](../src/ai/memory/guild-extractor.js)、[待處理排程](../src/ai/memory/backlog.js) |
+| 召回 | [FTS5 索引](../src/storage/search.js)、[概念與斷詞](../src/ai/memory/concepts.js)、[排序](../src/ai/memory/retrieval.js)、[查詢改寫](../src/ai/memory/query-rewrite.js) |
 | SQLite | [連線與交易](../src/storage/database.js)、[結構版本](../src/storage/schema.js)、[問答與事件](../src/storage/history.js)、[檔案與待整理資料](../src/storage/profiles.js)、[排程來源](../src/storage/provenance.js) |
 | 啟動、設定與指令 | [index](../src/index.js)、[config](../src/config.js)、[commands](../src/commands.js)、[presence](../src/presence.js)、[guild-welcome](../src/guild-welcome.js)、[utils](../src/utils.js)、[typing](../src/typing.js)、[system-text](../src/system-text.js)、[language-store](../src/language-store.js) |
 | 網址解析、預覽與防雷 | [url-routing](../src/url-routing.js)、[preview](../src/preview.js)、[spoiler-preview](../src/spoiler-preview.js)、[discord-io](../src/discord-io.js)、[native-embed](../src/native-embed.js)、[embeds](../src/embeds.js)、[viewer-cards](../src/viewer-cards.js)、[og-fallback](../src/og-fallback.js)、[embed-video-check](../src/embed-video-check.js)、[video](../src/video.js)、[social-video](../src/social-video.js)、[image-attachment](../src/image-attachment.js)、[panorama](../src/panorama.js)、[html-text](../src/html-text.js)、[reaction-delete](../src/reaction-delete.js) |

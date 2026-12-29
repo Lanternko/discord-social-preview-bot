@@ -6,14 +6,13 @@
 
 ```bash
 npm ci
-npm run memory:setup
 npx playwright install chromium
 npx playwright install-deps chromium
 cp .env.example .env   # fill in DISCORD_TOKEN
 npm start
 ```
 
-每次安裝依賴後，需在實際執行目錄跑 `npm run memory:setup` 安裝約 130 MiB 的本機語意模型。模型缺失時只有文字及錯字搜尋。測試機可用 `TEST_MEMORY_MODEL=true npm run test:memory` 驗證。新增的 /memory 子指令在 Bot 重啟後由既有註冊流程更新。
+Node 24 內建 SQLite 即可搜尋。首次開啟 v1 資料庫會自動升級到 v2，為既有問答和共同事件建立 FTS5 索引。主機缺少 FTS5 時會使用本機 JavaScript 排序。可在隔離工作樹執行 `npm run eval:recall` 驗證。若不希望聊天額外使用模型改寫查詢詞，設定 `AI_MEMORY_QUERY_REWRITE=false`。
 
 IG Reel 上傳與影片問答需要 `ffmpeg` 和 yt-dlp：`uv tool install "yt-dlp[default]"`。IG 改版後抓不到時先跑 `uv tool upgrade yt-dlp`，不用重啟 Bot。沒裝時 Reel 退回 viewer。
 

@@ -10,14 +10,6 @@ const {
 
 // Hardcoded tier metadata. Numbers aligned in todo.md under 西寶 AI 分級.
 // Internal keys are English (brief/standard/detailed); Discord UI shows 入門/標準/精細.
-//
-// Sentence ranges per category (Phase 2 — Option 1):
-// previous Phase 1 only swapped the headline SENTENCE_MIN/MAX; sub-rules had
-// hardcoded numbers (A 2~3, A+ 5~6, B 1~2, E ≤4) which the model prioritised
-// over the tier headline. Shadow-deploy confirmed detailed tier did not
-// actually expand. So each category gets its own tier-aware range now.
-//
-// C 「不認識的人」故意不 tier 化（一句「我不太認識耶」不該多講）。
 const TIERS = {
   brief: {
     tier: "brief",
@@ -26,13 +18,6 @@ const TIERS = {
     maxTokens: 180,
     sentenceMin: 1,
     sentenceMax: 4,
-    aMin: 2,
-    aMax: 3,
-    aPlusMin: 3,
-    aPlusMax: 4,
-    bMin: 1,
-    bMax: 2,
-    eMax: 4,
     groupContext: "recent_messages",
     groupContextCount: 8,
     learnGroupContext: false,
@@ -45,13 +30,6 @@ const TIERS = {
     maxTokens: 900,
     sentenceMin: 2,
     sentenceMax: 8,
-    aMin: 3,
-    aMax: 5,
-    aPlusMin: 6,
-    aPlusMax: 8,
-    bMin: 2,
-    bMax: 3,
-    eMax: 8,
     groupContext: "recent_messages",
     groupContextCount: 15,
     learnGroupContext: true,
@@ -64,13 +42,6 @@ const TIERS = {
     maxTokens: 1200,
     sentenceMin: 3,
     sentenceMax: 15,
-    aMin: 5,
-    aMax: 8,
-    aPlusMin: 10,
-    aPlusMax: 15,
-    bMin: 3,
-    bMax: 5,
-    eMax: 15,
     groupContext: "recent_messages",
     groupContextCount: 15,
     learnGroupContext: true,
@@ -105,14 +76,21 @@ function buildPersonaFromTemplate(template, tier, language = DEFAULT_LANGUAGE) {
     "{LANGUAGE}": languageSpec(language).promptName,
     "{SENTENCE_MIN}": tier.sentenceMin,
     "{SENTENCE_MAX}": tier.sentenceMax,
-    "{A_MIN}": tier.aMin,
-    "{A_MAX}": tier.aMax,
-    "{A_PLUS_MIN}": tier.aPlusMin,
-    "{A_PLUS_MAX}": tier.aPlusMax,
-    "{B_MIN}": tier.bMin,
-    "{B_MAX}": tier.bMax,
-    "{E_MAX}": tier.eMax,
   };
+  // Custom pre-v7 templates still use the retired category placeholders.
+  if (/\{[ABE]_/.test(template)) {
+    const limits = {
+      brief: [2, 3, 3, 4, 1, 2],
+      standard: [3, 5, 6, 8, 2, 3],
+      detailed: [5, 8, 10, 15, 3, 5],
+    }[tier.tier];
+    if (limits) {
+      ["A_MIN", "A_MAX", "A_PLUS_MIN", "A_PLUS_MAX", "B_MIN", "B_MAX"].forEach((key, i) => {
+        replacements["{" + key + "}"] = limits[i];
+      });
+      replacements["{E_MAX}"] = tier.sentenceMax;
+    }
+  }
   let out = template;
   for (const [key, value] of Object.entries(replacements)) {
     out = out.split(key).join(String(value));

@@ -14,7 +14,7 @@ async function test() {
   Object.assign(process.env, {
     DISCORD_TOKEN: "test", DEEPSEEK_API_KEY: "dummy", AI_PROVIDER: "deepseek",
     AI_PEAK_PREFER_FALLBACK: "false", AI_LONG_TERM_MEMORY_ENABLED: "true",
-    AI_SEMANTIC_SEARCH: "false", DEEPSEEK_PREMIUM_GUILD_IDS: "g",
+    AI_MEMORY_QUERY_REWRITE: "false", DEEPSEEK_PREMIUM_GUILD_IDS: "g",
     AI_MEMORY_CONTEXT_CHARS: "1500",
   });
   const aliasCalls = [];

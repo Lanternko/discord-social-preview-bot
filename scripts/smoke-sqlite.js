@@ -66,10 +66,50 @@ function seed(folder, records) {
   }
 }
 
+function testSearchUpgrade() {
+  const { DatabaseSync } = require("node:sqlite");
+  const { migrate } = load("storage/schema");
+  const { hasSearch, configureSearch } = load("storage/search");
+  const db = new DatabaseSync(":memory:");
+  try {
+    // The v1 tables touched by the upgrade, with overlapping rowids.
+    db.exec(`
+      PRAGMA user_version=1;
+      CREATE TABLE exchanges (id INTEGER PRIMARY KEY,guild_id TEXT,channel_id TEXT,seq INTEGER,
+        at INTEGER,body TEXT,answer TEXT,turns INTEGER);
+      CREATE TABLE channel_events (guild_id TEXT,channel_id TEXT,seq INTEGER,user_id TEXT,
+        at INTEGER,body TEXT,PRIMARY KEY(channel_id,seq));
+      CREATE VIEW channel_history AS SELECT * FROM exchanges;
+      INSERT INTO exchanges VALUES (1,'g','c',1,1,'{"content":"出國度假"}',NULL,1);
+      INSERT INTO channel_events VALUES ('g','c',2,'u',1,'{"content":"海灘集合"}');
+    `);
+    migrate(db);
+    assert.equal(db.prepare("SELECT count(*) n FROM channel_history").get().n, 2);
+    if (!hasSearch(db)) return;
+    const hits = term => db.prepare("SELECT rowid FROM search_fts WHERE search_fts MATCH ?")
+      .all(term).map(r => r.rowid);
+    assert.deepEqual(hits("conceptabroad"), [1]);
+    assert.deepEqual(hits("海灘"), [-1]);
+    db.exec(`UPDATE exchanges SET answer='{"content":"機票"}'; VACUUM`);
+    assert.deepEqual(hits("機票"), [1]);
+    assert.deepEqual(hits("海灘"), [-1]);
+    db.exec("DELETE FROM channel_events");
+    assert.deepEqual(hits("海灘"), []);
+    configureSearch(db, false);
+    assert.equal(hasSearch(db), false);
+    db.exec("DELETE FROM exchanges");
+    configureSearch(db);
+    assert.deepEqual(hits("機票"), []);
+  } finally {
+    db.close();
+  }
+}
+
 async function test() {
   fs.cpSync(path.resolve(__dirname, "../src"), path.join(root, "src"), { recursive: true });
   fs.symlinkSync(path.resolve(__dirname, "../node_modules"), path.join(root, "node_modules"), "junction");
   process.chdir(root);
+  testSearchUpgrade();
   const { statement, closeDatabase, withTransaction, getDatabase, afterCommit } = load("storage/database");
   const { readPairs } = load("storage/history");
   const profiles = load("user-profile-store"), guilds = load("guild-profile-store");
@@ -102,7 +142,7 @@ async function test() {
   failed.close();
   console.log("SQLite migration, dry-run, verification, opt-out guard and failed import rollback passed.");
 
-  for (const [key, value] of Object.entries({ journal_mode: "wal", foreign_keys: 1, busy_timeout: 5000, synchronous: 1, user_version: 1 })) {
+  for (const [key, value] of Object.entries({ journal_mode: "wal", foreign_keys: 1, busy_timeout: 5000, synchronous: 1, user_version: 2 })) {
     assert.equal(Object.values(statement("PRAGMA " + key).get())[0], value);
   }
   assert.equal(prefs.allowed(g, "quiet"), false);
@@ -128,7 +168,13 @@ async function test() {
   assert.equal(readPairs(g, channel).at(-1)[1].content, "引文回答");
   assert.throws(() => migrate(dir, "--verify"), /Verification failed/);
 
-  const tables = statement("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row => row.name);
+  const checkIndex = () => {
+    if (!load("storage/search").hasSearch(getDatabase())) return;
+    assert.equal(statement("SELECT count(*) n FROM search_fts").get().n,
+      statement("SELECT count(*) n FROM channel_history").get().n);
+  };
+  checkIndex();
+  const tables = statement("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'search_fts_*'").all().map(row => row.name);
   const dump = () => tables.map(name => statement(`SELECT * FROM ${name} ORDER BY rowid`).all());
   const baseline = dump();
   const revision = prefs.revision(g);
@@ -182,6 +228,7 @@ async function test() {
   console.log("SQLite restart, nested rollback, atomic member / guild erasure and commit-only invalidation passed.");
 
   runRetentionSweep(null);
+  checkIndex();
   assert.equal(statement("SELECT 1 FROM provenance WHERE message_id='expired'").get(), undefined);
   assert.equal(statement("SELECT count(*) n FROM repost_sightings").get().n, 0);
   assert.equal(readPairs(g, channel).length, 1);
@@ -198,7 +245,9 @@ async function test() {
   assert.equal(pairs.length, 250);
   assert.equal(pairs[0][0].content, "Q1");
   assert.equal(pairs.at(-1)[1].content, "A250");
+  checkIndex();
   assert.equal(eraseGuildData(g).turns, 500);
+  checkIndex();
   assert.deepEqual(listStoredGuildIds(), ["disabled"]);
   assert.equal(prefs.allowed(g, alice), true);
   assert.equal(statement("PRAGMA foreign_key_check").all().length, 0);
