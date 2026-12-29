@@ -5468,8 +5468,75 @@ it("treats everything before the linked post as reply context", () => {
   );
   assert.equal(thread.post.code, "REPLY");
   assert.deepEqual(thread.ancestors, [
-    { author: "star_wars9fu", text: "Bruh" },
+    {
+      code: "ROOT", author: "star_wars9fu", text: "Bruh",
+      avatarUrl: null, verified: null, takenAt: null, isReply: null,
+      likeCount: null, replyCount: null, quotedPost: null,
+      images: [], imageSizes: [], video: null, imageCount: 0, videoCount: 0,
+    },
   ]);
+});
+it("preserves card fields and one level of quoted media on both the target and ancestors", () => {
+  const photo = { url: "https://cdninstagram.com/photo", width: 640, height: 480 };
+  const quote = {
+    user: { username: "quoted", is_verified: false, profile_pic_url: photo.url },
+    caption: { text: "引文" }, taken_at: 100, like_count: 0,
+    image_versions2: { candidates: [photo] },
+    text_post_app_info: { direct_reply_count: 0, share_info: { quoted_post: {} } },
+  };
+  const post = {
+    user: { username: "author", is_verified: true, profile_pic_url: photo.url },
+    taken_at: 120, like_count: 0, caption: { text: "第一行\n第二行" },
+    text_post_app_info: { share_info: { quoted_post: quote } },
+  };
+  const thread_items = ["ROOT", "TARGET"].map((code) => ({ post: { ...post, code } }));
+  const json = { data: { data: { edges: [{ node: { thread_items } }] } } };
+  const thread = findThread(json, "TARGET");
+  const target = normalizeThreadsMetadata(buildMetadata(thread.post, "TARGET", thread.ancestors));
+  assert.equal(target.postText, target.text);
+  assert.equal(target.description, target.text);
+  for (const item of [target, target.ancestors[0]]) {
+    assert.equal(item.author, "author");
+    assert.equal(item.verified, true);
+    assert.equal(item.avatarUrl, photo.url);
+    assert.equal(item.takenAt, 120);
+    assert.equal(item.likeCount, 0);
+    assert.equal(item.replyCount, null);
+    assert.deepEqual(item.images, []);
+    assert.equal(item.quotedPost.author, "quoted");
+    assert.equal(item.quotedPost.text, "引文");
+    assert.equal(item.quotedPost.verified, false);
+    assert.equal(item.quotedPost.takenAt, 100);
+    assert.equal(item.quotedPost.avatarUrl, photo.url);
+    assert.equal(item.quotedPost.likeCount, 0);
+    assert.equal(item.quotedPost.replyCount, 0);
+    assert.deepEqual(item.quotedPost.images, [photo.url]);
+    assert.deepEqual(item.quotedPost.imageSizes, [{ width: 640, height: 480 }]);
+    assert.equal(item.quotedPost.quotedPost, null);
+  }
+});
+it("formats Threads counters and timestamps without inventing values", () => {
+  const { formatCount, formatTime } = require("../src/threads-card");
+  assert.deepEqual([null, undefined, 0, 840, 9999, 10000, 16639, 23393].map(formatCount),
+    ["", "", "", "840", "9,999", "1 萬", "1.6 萬", "2.3 萬"]);
+  assert.equal(formatTime(null, 100000), "");
+  assert.equal(formatTime(100001, 100000), "");
+  assert.equal(formatTime(100000 - 35 * 60, 100000), "35分鐘");
+  assert.equal(formatTime(100000 - 18 * 3600, 100000), "18小時");
+  assert.equal(formatTime(100000 - 86400, 100000), "1天");
+});
+it("keeps the Threads root and parent in order, deduplicating by post code", () => {
+  const { selectPosts } = require("../src/threads-card");
+  const ancestors = ["A", "A", "B", "C", "D"].map((code) => ({ code, text: "same" }));
+  const rows = selectPosts({ code: "D", ancestors });
+  assert.deepEqual(rows.map(({ post }) => post.code), ["A", "C", "D"]);
+  assert.equal(rows[0].skipped, 1);
+  assert.equal(rows[1].optional, true);
+  const disconnected = selectPosts({ code: "D", ancestors: [ancestors[0], null, ancestors[3]] });
+  assert.equal(disconnected[0].skipped, null, "unknown gap must not gain a numeric label");
+  assert.equal(selectPosts({ ancestors: [null, ancestors[3]] })[0].missingRoot, true);
+  ancestors[0].isReply = true;
+  assert.deepEqual(selectPosts({ code: "D", ancestors }).map(({ post }) => post.code), ["C", "D"]);
 });
 it("misses rather than previewing the root when the linked post is absent", () => {
   // Rendering the root instead would silently show the wrong content, so this
@@ -5998,6 +6065,69 @@ const ogRaceCases = [
     await itAsync(name, fn);
   }
   bahamutSessionAsyncCases.reset();
+
+  await itAsync("Threads cards share the deadline across queue and rendering, ignoring late results", async () => {
+    const { renderThreadsCard } = require("../src/threads-card");
+    const { THREADS_TEXT_CARD_MAX_CONCURRENT } = require("../src/config");
+    const release = Promise.withResolvers();
+    let started = 0;
+    const render = async (_, { preset }) => {
+      assert.equal(preset, "mobile400");
+      started++;
+      return release.promise;
+    };
+    const running = Array.from({ length: THREADS_TEXT_CARD_MAX_CONCURRENT },
+      () => renderThreadsCard({}, { render }));
+    const queued = await renderThreadsCard({}, { render, timeoutMs: 20 });
+    assert.equal(queued, null);
+    assert.equal(started, running.length);
+    release.resolve(Buffer.from("done"));
+    assert.ok((await Promise.all(running)).every(Boolean));
+    const late = Promise.withResolvers();
+    let signal;
+    const result = await renderThreadsCard({}, {
+      timeoutMs: 20, render: (_, options) => { signal = options.signal; return late.promise; },
+    });
+    assert.equal(result, null);
+    assert.ok(signal.aborted);
+    late.resolve(Buffer.from("late"));
+    assert.ok(await renderThreadsCard({}, { render }));
+    assert.equal(started, running.length + 1);
+  });
+
+  await itAsync("Threads card checks every redirect, byte cap, raster signature and decoded size", async () => {
+    const { downloadImage } = require("../src/threads-card");
+    const sharp = require("sharp");
+    const realFetch = global.fetch;
+    const signal = AbortSignal.timeout(5000);
+    const url = "https://images.cdninstagram.com/photo";
+    let calls = 0;
+    try {
+      global.fetch = async (_, options) => {
+        calls++;
+        assert.equal(options.redirect, "manual");
+        return Response.redirect("https://fbcdn.net.example.org/");
+      };
+      for (const invalid of ["http://fbcdn.net/", "https://notfbcdn.net/", "https://user@fbcdn.net/", "https://fbcdn.net:99/"]) {
+        await assert.rejects(downloadImage(invalid, signal), /Disallowed/);
+      }
+      assert.equal(calls, 0);
+      await assert.rejects(downloadImage(url, signal), /Disallowed/);
+      assert.equal(calls, 1);
+      for (const bytes of ["<svg/>", Buffer.alloc(5 * 1024 * 1024 + 1)]) {
+        global.fetch = async () => new Response(bytes, { headers: { "content-type": "image/png" } });
+        await assert.rejects(downloadImage(url, signal), /Invalid or oversized/);
+      }
+      const pixel = await sharp({ create: { width: 1, height: 1, channels: 3, background: "red" } }).png().toBuffer();
+      global.fetch = async () => new Response(pixel);
+      assert.match(await downloadImage(url, signal), /^data:image\/webp;base64,/);
+      const oversized = await sharp({ create: { width: 4096, height: 4096, channels: 3, background: "red" } }).png().toBuffer();
+      global.fetch = async () => new Response(oversized);
+      await assert.rejects(downloadImage(url, signal), /pixel limit/);
+    } finally {
+      global.fetch = realFetch;
+    }
+  });
 
   await itAsync("sendPreviews: 413 on a video upload resends without the video", async () => {
     const { sendPreviews } = require("../src/discord-io");

@@ -5,6 +5,7 @@ CommonJS modules under `src/`. Entry point is [src/index.js](../src/index.js); e
 ## 按任務追查
 
 - 貼連結 → `extractPreviewLinks` → `buildPreviewPayloads` → `sendPreviews`。混貼防雷與翻譯先查[路由限制](routing.md#防雷與翻譯)。
+- Threads 圖卡 → [平台路由](../src/platforms/threads.js) 保留原預覽及結構化資料 → [防雷轉換](../src/spoiler-preview.js) → [外送](../src/discord-io.js) 檢查附件權限並呼叫[圖卡渲染器](../src/threads-card.js)。[翻譯按鈕](../src/translation-preview.js) 編輯原訊息時保留附件。
 - 提及西寶 → `generateAIReply` → `runProviderChain`。按表情看[人格](persona.md#按表情reactions)，找人與回想看[記憶](memory.md)，回顧失敗看[供應商](ai-providers.md)。
 - 排程由 scheduler 派發。回覆既有故事或回顧時，先查 message-provenance 的來源紀錄。
 - 使用者可見的變更同步更新 [help-changelog.md](../src/ai/skills/help-changelog.md)。一般開發不需讀取翻譯評測 JSON，評測方法見[翻譯測試](translation-test.md)。
@@ -28,7 +29,7 @@ CommonJS modules under `src/`. Entry point is [src/index.js](../src/index.js); e
 | 啟動、設定與指令 | [index](../src/index.js)、[config](../src/config.js)、[commands](../src/commands.js)、[presence](../src/presence.js)、[guild-welcome](../src/guild-welcome.js)、[utils](../src/utils.js)、[typing](../src/typing.js)、[system-text](../src/system-text.js)、[language-store](../src/language-store.js) |
 | 網址解析、預覽與防雷 | [url-routing](../src/url-routing.js)、[preview](../src/preview.js)、[spoiler-preview](../src/spoiler-preview.js)、[discord-io](../src/discord-io.js)、[native-embed](../src/native-embed.js)、[embeds](../src/embeds.js)、[viewer-cards](../src/viewer-cards.js)、[og-fallback](../src/og-fallback.js)、[embed-video-check](../src/embed-video-check.js)、[video](../src/video.js)、[social-video](../src/social-video.js)、[image-attachment](../src/image-attachment.js)、[panorama](../src/panorama.js)、[html-text](../src/html-text.js)、[reaction-delete](../src/reaction-delete.js) |
 | 海巡警察（重複貼文） | [repost-police](../src/repost-police.js)、[repost-store](../src/repost-store.js)、[repost-backfill](../src/repost-backfill.js) |
-| 平台路由 | [platforms/threads](../src/platforms/threads.js)、[platforms/twitter](../src/platforms/twitter.js)、[platforms/instagram](../src/platforms/instagram.js)、[platforms/bilibili](../src/platforms/bilibili.js)、[platforms/pinterest](../src/platforms/pinterest.js)、[platforms/pixiv](../src/platforms/pixiv.js)、[platforms/bahamut](../src/platforms/bahamut.js)、[platforms/ptt](../src/platforms/ptt.js) |
+| 平台路由 | [platforms/threads](../src/platforms/threads.js)、[threads-card](../src/threads-card.js)、[platforms/twitter](../src/platforms/twitter.js)、[platforms/instagram](../src/platforms/instagram.js)、[platforms/bilibili](../src/platforms/bilibili.js)、[platforms/pinterest](../src/platforms/pinterest.js)、[platforms/pixiv](../src/platforms/pixiv.js)、[platforms/bahamut](../src/platforms/bahamut.js)、[platforms/ptt](../src/platforms/ptt.js) |
 | 來源解析與抓取 | [probe](../src/probe.js)、[threads-probe.cjs](../src/threads-probe.cjs)、[threads-graphql](../src/threads-graphql.js)、[threads-url](../src/threads-url.js)、[instagram-url](../src/instagram-url.js)、[instagram-embed](../src/instagram-embed.js)、[bahamut-fetch](../src/bahamut-fetch.js)、[bahamut-session](../src/bahamut-session.js)、[ptt-fetch](../src/ptt-fetch.js) |
 | 翻譯、用語及簡繁 | [translation-preview](../src/translation-preview.js)、[ai/translation](../src/ai/translation.js)、[ai/translation-policy](../src/ai/translation-policy.js)、[ai/translation-glossary.json](../src/ai/translation-glossary.json)、[traditional](../src/traditional.js)、[s2t-map.json](../src/s2t-map.json)、[reply-language](../src/reply-language.js) |
 | 提及、人格與按表情 | [mention](../src/mention.js)、[ai/persona](../src/ai/persona.js)、[ai/emoji-resolver](../src/ai/emoji-resolver.js)、[ai/reaction-resolver](../src/ai/reaction-resolver.js)、[ai/sticker-resolver](../src/ai/sticker-resolver.js)、[stickers](../src/stickers.js)、[ai/meta-leak](../src/ai/meta-leak.js)、[name-repair](../src/name-repair.js) |
@@ -43,6 +44,6 @@ CommonJS modules under `src/`. Entry point is [src/index.js](../src/index.js); e
 
 All scoped — grep one to isolate a subsystem:
 
-`[preview]` · `[threads-meta]` · `[threads-gql]` · `[ai]` · `[group-context]` · `[probe]` · `[permissions]` · `[mention]` · `[commands]` · `[delete]` · `[sticker]` · `[emoji]` · `[presence]` · `[repost]`
+`[preview]` · `[threads-meta]` · `[threads-gql]` · `[threads-card]` · `[ai]` · `[group-context]` · `[probe]` · `[permissions]` · `[mention]` · `[commands]` · `[delete]` · `[sticker]` · `[emoji]` · `[presence]` · `[repost]`
 
 [測試選擇與隔離要求](scripts.md)

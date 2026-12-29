@@ -2,7 +2,8 @@ const {
   ContainerBuilder, MediaGalleryBuilder, MessageFlags, TextDisplayBuilder,
 } = require("discord.js");
 const { tryRecoverEmbedFromUrls } = require("./og-fallback");
-const { trimDescription } = require("./utils");
+const { threadsEmbedText } = require("./platforms/threads");
+const { escapeDiscordText, trimDescription } = require("./utils");
 
 // Angle brackets prevent a second, independent Discord unfurl. The input is
 // a normalized URL from url-routing, never arbitrary post text.
@@ -13,9 +14,23 @@ function spoilerLink(url) {
   };
 }
 
+// The attachment, the gallery item and the whole container are all hidden.
+// Keep buttons inside the same container, never beside it.
+function threadsSpoilerContainer(url, rows) {
+  const container = new ContainerBuilder().setSpoiler(true)
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`<${url}>`))
+    .addMediaGalleryComponents(new MediaGalleryBuilder().addItems({
+      media: { url: "attachment://SPOILER_threads.png" }, spoiler: true,
+    }));
+  if (rows?.length) container.addActionRowComponents(...rows);
+  return container.toJSON();
+}
+
 // Rebuild from an allowlist. Never carry over public fixer retries, native
 // checks, translation stubs, attachments or embeds outside the container.
 async function buildSpoilerPreview(url, payload, recover = tryRecoverEmbedFromUrls) {
+  const card = payload.threadsCard;
+  if (card) url = card.canonicalUrl;
   try {
     let embeds = payload.embeds || payload.videoAttachmentEmbeds || payload.embedFallback?.embeds;
     if (!embeds?.length && payload.recoverUrls?.length) {
@@ -27,10 +42,16 @@ async function buildSpoilerPreview(url, payload, recover = tryRecoverEmbedFromUr
       if (recovered) embeds = [recovered.embed];
     }
     const cards = (embeds || []).map(e => e.toJSON?.() ?? e);
-    const text = cards.flatMap(e => [
-      e.author?.name, e.title, e.description,
-      ...(e.fields || []).map(f => `${f.name} ${f.value}`),
-    ]).filter(Boolean).join("\n");
+    // Rebuild card text from the raw fields just like the public fallback,
+    // so bot-authored quote prefixes are never escaped a second time.
+    const parts = card
+      ? [escapeDiscordText(card.metadata.title), threadsEmbedText(card.metadata),
+          ...cards.slice(1).map(e => escapeDiscordText(e.description))]
+      : cards.flatMap(e => [
+          e.author?.name, e.title, e.description,
+          ...(e.fields || []).map(f => `${f.name} ${f.value}`),
+        ]);
+    const text = parts.filter(Boolean).join("\n");
     const media = [...new Set([
       payload.videoAttachment,
       ...(payload.spoilerImages || []),
@@ -51,6 +72,7 @@ async function buildSpoilerPreview(url, payload, recover = tryRecoverEmbedFromUr
       flags: MessageFlags.IsComponentsV2,
       components: [container.toJSON()],
       sourceUrl: url,
+      ...(card ? { threadsCard: { ...card, spoiler: true, rows: payload.components } } : {}),
     };
   } catch (error) {
     console.warn("[spoiler] using hidden link:", error.message);
@@ -58,4 +80,4 @@ async function buildSpoilerPreview(url, payload, recover = tryRecoverEmbedFromUr
   }
 }
 
-module.exports = { buildSpoilerPreview, spoilerLink };
+module.exports = { buildSpoilerPreview, spoilerLink, threadsSpoilerContainer };

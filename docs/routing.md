@@ -6,13 +6,29 @@ Top-level dispatcher: [src/preview.js](../src/preview.js). Per-platform builders
 
 [extractPreviewLinks](../src/url-routing.js) 先正規化網址，同一則訊息的相同網址優先防雷。從 [preview.js](../src/preview.js) 追到 [buildSpoilerPreview](../src/spoiler-preview.js) 和 [sendPreviews](../src/discord-io.js)。整張卡都要遮住，無法建卡時只貼防雷連結。[翻譯](../src/translation-preview.js) 的防雷結果僅供點擊者查看，不得更新公開卡片。用 `npm run test:routing` 和 `npm run test:translation` 驗證混貼、降級和私密回覆。
 
+Threads 圖卡的「翻譯成繁體中文」會在原文連結下方加入引用。「查看原文」直接移除譯文。忙碌、成功、還原、失敗四種編輯都不帶 `files` 或 `attachments`，讓 Discord 保留原附件。同一則訊息一次只接受一次操作，按鈕 ID 超過 100 字元時不建立按鈕。譯文按完整字素截斷，計入換行、Markdown 跳脫和引言符號後整則最多 2000 字元。
+
+防雷圖卡把原文連結、引用 `attachment://SPOILER_threads.png` 的防雷媒體項目與按鈕放在同一個防雷 V2 容器內。渲染失敗保留原防雷容器。Discord 拒收附件或容器（413、40005、50035）時只重送防雷連結。防雷翻譯在只給點擊者看的回覆中再加一層防雷容器，公開訊息保持原狀。
+
 ## Threads
 
-Threads 的 `/share/<token>` 會先由 [src/threads-url.js](../src/threads-url.js) 展開成 `https://www.threads.com/@user/post/id`，之後 probe、viewer 與本機 fallback 全部只使用這個 canonical URL。Resolver 只允許精確的官方 HTTPS share URL，使用 `redirect: manual` 讀取單一 `Location`（不跟隨），並再次驗證官方 host 與 post path；timeout 2.5 秒、最多 4 個並行請求、同 URL inflight dedupe，以及最多 512 筆的正／負快取。解析失敗時保留原 share URL，不會請求轉址目的地。
+同一則訊息內的 Threads 分享網址會先依官方分享代碼合併防雷狀態，忽略 `#comments` 等片段。若有防雷分享網址無法解析出貼文代碼，該則訊息內的所有 Threads 預覽一律防雷，其他平台不受影響。
+
+Threads 的 `/share/<token>` 會由 [src/threads-url.js](../src/threads-url.js) 展開成 `https://www.threads.com/@user/post/id`，之後 probe、viewer 與本機 fallback 全部只使用這個 canonical URL。Resolver 只允許精確的官方 HTTPS share URL，使用 `redirect: manual` 讀取單一 `Location`（不跟隨），並再次驗證官方 host 與 post path；timeout 2.5 秒、最多 4 個並行請求、同 URL inflight dedupe，以及最多 512 筆的正／負快取。解析失敗時保留原 share URL，不會請求轉址目的地。展開後再按區分大小寫的貼文代碼去重，合併不同官方網域、帳號別名及 `/media` 版本，保留首次出現的順序。任一版本有防雷就只建立一張防雷卡。
+
+### 深色圖卡
+
+[Threads 路由](../src/platforms/threads.js) 先依下表建好原預覽，再為有正式貼文網址的純文字、引用、回覆、單圖和一般多圖附上 `threadsCard`。有影片網址或影片計數、圖影混合、全景候選、登入牆、空殼與 viewer 降級都沿用原路徑。GraphQL 保留每層作者、頭像、驗證、時間、正文、圖片尺寸與互動數，引用只取一層。資料中的零與缺值分開保留，畫面只顯示正數。
+
+[送出前](../src/discord-io.js) 檢查 `AttachFiles` 權限和上傳上限。[渲染器](../src/threads-card.js) 預設寬 400 CSS px，正文 17 px，輸出寬 1360 px。回覆優先保留首篇與目標，空間足夠才加直接父文。單圖保留全幅，多圖排雙欄，超過四張在第四格標示剩餘張數。成功時只送 `<原文網址>`、`threads.png` 和適用的翻譯按鈕，禁止自動展開與提及。缺附件權限、超過上限、排隊過久、渲染或主要圖片失敗就用原預覽。附件被 413 或 40005 拒絕只重送一次原預覽，網路結果不明時不重送。
+
+Node 僅從 HTTPS 的 `cdninstagram.com`、`fbcdn.net` 或其子網域下載，每次轉址重新驗證。每張上限 5 MiB、1600 萬像素，只接受 JPEG、PNG 和 WebP 靜態點陣圖。解碼後重新編碼，離線 Chromium 僅讀取內嵌圖片和本機字型，禁用 Service Worker。頭像失效顯示帳號首字。設定見[環境變數](env.md)。
+
+### 原預覽與降級順序
 
 | Condition | Output |
 |---|---|
-| No image **AND** no video (`isTextOnly`) or `twitterCard === "summary"` | Custom embed (text only) |
+| No video and either no image (`isTextOnly`) or `twitterCard === "summary"` | Custom embed (text only) |
 | Multiple images (`imageCount > 1`) | Multi-image carousel embed — 顯示前 `MULTI_IMAGE_PREVIEW_COUNT` 張（default 3）。若被截斷，最後一個 embed 的 description 追加提示（e.g. `... 還有 6 張`）。沒有 button — 原本每個 embed 的標題就連回原貼文。檢查順序早於 video；混合 image+video 走 carousel **並**帶 `videoAttachment`（discord-io 把 mp4 下載後當附件上傳，可播放影片在圖集下方；放不下就只剩 carousel、影片降級為封面）|
 | Has video / `videoCount > 0` (regardless of og:image presence) | 先試 `videoAttachment`（下載 mp4 → 上傳可播放影片）；放不下 / 停用 / 逾時 → 依 `THREADS_VIEWER_HOSTS` 順序逐一嘗試 viewer → local `embedFallback`（canonical link +「影片無法載入」note） |
 | `summary_large_image` + single image | Custom embed with image |
@@ -25,7 +41,7 @@ Local fallback 卡一律從 canonical `/@user/post/` 取作者（author 欄＋�
 
 **回覆貼文的上文（reply context）**：分享出來的 Threads 連結很常是一則**回覆**，而 Threads 的 `og:description` 只帶那則回覆本身的文字——梗的鋪陳（被回覆的原貼文）完全不會進預覽。Probe 因此另外抓 `ancestors`：thread 頁面會把所有祖先貼文依 DOM 順序排在目標貼文之前，用**目標貼文自己的 permalink**（`<time>` 的 `<a href>`）定位目標，其前面的 `div[data-pressable-container]` 就是祖先鏈。**刻意不用捲動位置判斷**——頁面會自動把目標捲到頂端，但那是非同步的，用位置會踩到跟 media race 同一類的競態；permalink 不會。貼文內文則靠 role 辨識（`span[dir="auto"]` 且不在 `<a>`／`[role="button"]` 內、本身也不包 `<time>`），因為 Threads 的 class name 每次 build 都會換。
 
-輸出格式（[src/platforms/threads.js](../src/platforms/threads.js) 的 `buildReplyDescription`）：祖先以 Discord 引言（`> `）呈現、標上 `**@作者**`，回覆本身在下方以 `↳ ` 開頭。鏈太深時只留 root（這串在講什麼）＋直接被回覆者（這則在回什麼），中間標 `⋯（中間還有 N 則）`。非回覆貼文 `ancestors` 為空、description 原封不動。三個 case 都由 routing smoke 釘住。
+輸出格式（[src/platforms/threads.js](../src/platforms/threads.js) 的 `buildReplyDescription`）：祖先以 Discord 引言（`> `）呈現、標上 `**@作者**`，回覆本身在下方以 `↳ ` 開頭。鏈太深時只留 root（這串在講什麼）＋直接被回覆者（這則在回什麼），中間標 `⋯（中間還有 N 則）`。沒有主文時可用引用文字作為降級內容與翻譯來源。外部文字先跳脫 Discord Markdown、停用提及與網址展開，再加入 Bot 的引言和回覆前綴。PNG 和翻譯模型使用原文。
 
 **Order is load-bearing.** See [src/platforms/threads.js](../src/platforms/threads.js) — the `if` ladder order determines which branch a mixed (image+video) post falls into. Hard-asserted by [scripts/routing-smoke.js](../scripts/routing-smoke.js):
 
@@ -34,7 +50,7 @@ Local fallback 卡一律從 canonical `/@user/post/` 取作者（author 欄＋�
 
 `isTextOnly` requires NO image AND NO video. A video-only post without `og:image` previously fell into the text-only branch and silently dropped the video.
 
-**API 漏回媒體的補抓**：GraphQL 有時把含分享影片的貼文回成純文字（例如 `@sky650226/post/DesjdrOD8Mz`：`media_type=19`、候選圖片為空，但網頁內有影片）。API 沒有圖片或影片時，會再跑既有 Playwright probe，只接受已定位到目標貼文容器內的媒體，保留 API 原文與上文；補抓逾時、登入牆或找不到目標時仍保留文字卡。只有頭像 OG 圖不算補抓成功。這會讓真正的純文字貼文多一次瀏覽器讀取，結果沿用 metadata cache。`twitter:card=summary` 若同時抓到影片，仍走影片附件與 viewer fallback。
+**API 漏回媒體的補抓**：GraphQL 有時把含分享影片的貼文回成純文字（例如 `@sky650226/post/DesjdrOD8Mz`：`media_type=19`、候選圖片為空，但網頁內有影片）。API 沒有圖片或影片時，會再跑既有 Playwright probe，只接受已定位到目標貼文容器內的媒體，保留 API 原文與上文；補抓逾時、登入牆或找不到目標時仍保留文字卡。登入牆、重導首頁或空殼會加上 `walled`，即使 GraphQL 有文字也不產生 PNG。只有頭像 OG 圖不算補抓成功。這會讓真正的純文字貼文多一次瀏覽器讀取，結果沿用 metadata cache。`twitter:card=summary` 若同時抓到影片，仍走影片附件與 viewer fallback。
 
 **Content-less stub guard** (`isContentlessStub` in [src/probe.js](../src/probe.js)): 被牆／已移除的貼文不一定會轉址離開 permalink，也不一定吐登入牆文案——2026-09-16 的 `@cuqhytr/post/DdRLvLZE-Rr` 停在原網址、17 個 meta tag、標題只有 `Threads`、沒有 description／card／媒體。那個形狀會掉進 `isTextOnly` 分支，被當成真的純文字貼文，產出一張內容只有「Threads」四個字的 embed。因此把「標題是裸站名（或空）且完全沒有內容」視為 probe miss，交給 viewer chain + local fallback。判準刻意保守：真貼文的標題一定帶作者（`X (@y) on Threads`），任何殘存的 postText／圖／影片／ancestors 都不會被丟掉。
 

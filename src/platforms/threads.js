@@ -1,8 +1,8 @@
-const { THREADS_VIEWER_HOSTS, MULTI_IMAGE_PREVIEW_COUNT } = require("../config");
+const { THREADS_TEXT_CARD_ENABLED, THREADS_VIEWER_HOSTS, MULTI_IMAGE_PREVIEW_COUNT } = require("../config");
 const { replaceHostFixer } = require("../url-routing");
-const { resolveThreadsUrl } = require("../threads-url");
-const { fetchThreadsMetadata } = require("../probe");
-const { trimDescription } = require("../utils");
+const { resolveThreadsUrl, canonicalizeThreadsPostUrl } = require("../threads-url");
+const { fetchThreadsMetadata, isThreadsLoginWall, isContentlessStub } = require("../probe");
+const { escapeDiscordText, trimDescription } = require("../utils");
 const { isPanoramaCandidate } = require("../panorama");
 // Module reference (not destructured) so the smoke tests can stub the fetch.
 const ogFallback = require("../og-fallback");
@@ -28,17 +28,22 @@ function buildTailHint(hiddenImages, hasVideo) {
 const MAX_QUOTED_ANCESTORS = 2;
 const ANCESTOR_TEXT_LIMIT = 500;
 
-function quoteAncestor(ancestor) {
-  const header = ancestor.author ? `**@${ancestor.author}**` : `**${t("threads.originalPost")}**`;
-  const body = ancestor.text
-    ? trimDescription(ancestor.text, ANCESTOR_TEXT_LIMIT)
+function postBody(post) {
+  return post.description || post.postText || post.text || post.quotedPost?.text || null;
+}
+
+function quoteAncestor(ancestor, format) {
+  const header = ancestor.author ? `**${format("@" + ancestor.author)}**` : `**${t("threads.originalPost")}**`;
+  const text = postBody(ancestor);
+  const body = text
+    ? format(trimDescription(text, ANCESTOR_TEXT_LIMIT))
     : t("threads.noText");
   return [header, ...body.split("\n")].map((line) => `> ${line}`).join("\n");
 }
 
-function buildReplyDescription(metadata) {
+function buildReplyDescription(metadata, format = escapeDiscordText) {
   const ancestors = (metadata.ancestors || []).filter(
-    (ancestor) => ancestor && (ancestor.text || ancestor.author),
+    (ancestor) => ancestor && (postBody(ancestor) || ancestor.author),
   );
   if (!ancestors.length) return null;
 
@@ -52,27 +57,37 @@ function buildReplyDescription(metadata) {
 
   const blocks = [];
   quoted.forEach((ancestor, index) => {
-    blocks.push(quoteAncestor(ancestor));
+    blocks.push(quoteAncestor(ancestor, format));
     if (index === 0 && skipped > 0) {
       blocks.push(`> ⋯${t("threads.skippedReplies", { n: skipped })}`);
     }
   });
 
-  const ownText = metadata.description || metadata.postText;
+  const ownText = format(postBody(metadata));
   blocks.push(`↳ ${ownText || t("threads.replyNoText")}`);
   return blocks.join("\n\n");
 }
 
-function withReplyContext(metadata) {
-  const description = buildReplyDescription(metadata);
-  if (!description) return metadata;
-  return { ...metadata, description };
+function threadsEmbedText(metadata) {
+  return buildReplyDescription(metadata) || escapeDiscordText(postBody(metadata));
 }
 
 // What the card's description shows — the reply quoted under its ancestors —
 // and so what the translate button translates and 查看原文 restores.
-function threadsCardText(metadata) {
-  return withReplyContext(metadata)?.description || null;
+function threadsCardText(metadata, plain = false) {
+  if (!metadata) return null;
+  if (plain) {
+    const { selectPosts } = require("../threads-card");
+    return selectPosts(metadata).map(({ post }) => {
+      const text = post.text || post.postText || post.description;
+      const quote = post.quotedPost;
+      return [
+        text && (post.author ? `@${post.author}\n${text}` : text),
+        quote?.text && `↳ ${quote.author ? "@" + quote.author + " " : ""}${quote.text}`,
+      ].filter(Boolean).join("\n");
+    }).filter(Boolean).join("\n\n") || null;
+  }
+  return buildReplyDescription(metadata, text => text) || postBody(metadata);
 }
 
 // The translate button's post ref. Its id carries the author along with the
@@ -84,8 +99,9 @@ function threadsPostRef(url, metadata) {
   const code = new URL(url).pathname.match(/\/post\/([A-Za-z0-9_-]+)/)?.[1];
   if (!author || !code || !/^[A-Za-z0-9._]{1,64}$/.test(author)) return null;
   const texts = [
-    ...(metadata.ancestors || []).map((ancestor) => ancestor?.text),
-    metadata.postText || metadata.description,
+    ...(metadata.ancestors || []).flatMap((ancestor) => [ancestor?.text, ancestor?.quotedPost?.text]),
+    metadata.text || metadata.postText || metadata.description,
+    metadata.quotedPost?.text,
   ].filter(Boolean);
   return { source: "threads", id: `${author}/${code}`, text: texts.join("\n") };
 }
@@ -157,23 +173,23 @@ function buildThreadsLocalFallback(
 ) {
   const author = threadsAuthorFromUrl(url);
   const kind = t(video ? "threads.videoPost" : "threads.post");
+  const title = metadata?.title || (author ? t("threads.postBy", { author, kind }) : kind);
+  const body = metadata && threadsEmbedText(metadata);
   const embed = buildThreadsCompactEmbed(url, {
-    title: metadata?.title || (author ? t("threads.postBy", { author, kind }) : kind),
-    description:
-      metadata?.description ||
-      t(walled ? "threads.walled" : "preview.unavailable"),
+    title: escapeDiscordText(title),
+    description: body || t(walled ? "threads.walled" : "preview.unavailable"),
   });
   if (author) {
     embed.setAuthor({
-      name: `@${author}`,
+      name: escapeDiscordText(`@${author}`),
       url: `https://www.threads.com/@${encodeURIComponent(author)}`,
       ...(avatarUrl ? { iconURL: avatarUrl } : {}),
     });
     if (avatarUrl) embed.setThumbnail(avatarUrl);
   }
   if (video) {
-    const description = metadata?.description
-      ? `${trimDescription(metadata.description, 3900)}\n\n${t("threads.videoUnavailable")}`
+    const description = body
+      ? `${trimDescription(body, 3900)}\n\n${t("threads.videoUnavailable")}`
       : t("threads.videoUnavailable");
     embed.setDescription(description);
   }
@@ -182,8 +198,14 @@ function buildThreadsLocalFallback(
 
 // Picks the card for a fetched post — see the routing order note inside.
 function buildThreadsCardPayload(canonicalUrl, rawMetadata, viewerUrls) {
-  const metadata = withReplyContext(rawMetadata);
-  if (metadata !== rawMetadata) {
+  // Escape individual fields, never the assembled Markdown or the original
+  // metadata used by the PNG renderer and the translation model.
+  const metadata = {
+    ...rawMetadata,
+    title: escapeDiscordText(rawMetadata.title),
+    description: threadsEmbedText(rawMetadata),
+  };
+  if (rawMetadata.ancestors?.length) {
     console.log(
       `[preview] threads-reply-context ancestors=${rawMetadata.ancestors.length} ${canonicalUrl}`,
     );
@@ -268,7 +290,7 @@ function buildThreadsCardPayload(canonicalUrl, rawMetadata, viewerUrls) {
       content: viewerUrls[0],
       fallbackContents: viewerUrls.slice(1),
       viewerValidation: "threads",
-      embedFallback: buildThreadsLocalFallback(canonicalUrl, metadata, true),
+      embedFallback: buildThreadsLocalFallback(canonicalUrl, rawMetadata, true),
       sourceUrl: canonicalUrl,
     };
   }
@@ -288,8 +310,40 @@ function buildThreadsCardPayload(canonicalUrl, rawMetadata, viewerUrls) {
   return { embeds: [buildThreadsCompactEmbed(canonicalUrl, metadata)] };
 }
 
+// Attach the PNG candidate only after the legacy router has chosen its
+// fallback. Never replace a player, panorama candidate or viewer chain.
+function cardCandidate(url, raw, payload) {
+  const canonicalUrl = canonicalizeThreadsPostUrl(url);
+  if (!THREADS_TEXT_CARD_ENABLED || !canonicalUrl || !payload.embeds ||
+      payload.panoramaImages || payload.videoAttachment || raw.video || raw.videoCount > 0 ||
+      raw.walled || isThreadsLoginWall(raw) || isContentlessStub(raw)) return null;
+
+  const text = raw.text || raw.postText || raw.description;
+  // OG can point at the author's avatar. Only a real slide or a large-image
+  // card identifies attached media when the DOM probe supplies no candidates.
+  let images = raw.images?.length ? raw.images :
+    raw.twitterCard === "summary_large_image" && raw.image ? [raw.image] : [];
+  if (raw.imageCount > images.length || (!text && !images.length && !raw.quotedPost)) return null;
+  // The DOM media supplement can see an image nested in the quoted post.
+  // Preserve it in the fallback embed but display it only once in the PNG.
+  if (raw.mediaFromProbe && raw.quotedPost?.images?.length) {
+    const quoted = new Set(raw.quotedPost.images.map(src => src.split("?")[0]));
+    images = images.filter(src => !quoted.has(src.split("?")[0]));
+  }
+  return {
+    canonicalUrl,
+    metadata: {
+      ...raw, author: raw.author || threadsAuthorFromUrl(canonicalUrl),
+      text, images, imageCount: images.length,
+    },
+  };
+}
+
 async function buildThreadsPayload(url) {
-  const canonicalUrl = await resolveThreadsUrl(url);
+  return buildResolvedThreadsPayload(await resolveThreadsUrl(url));
+}
+
+async function buildResolvedThreadsPayload(canonicalUrl) {
   const viewerUrls = buildThreadsViewerUrls(canonicalUrl);
   let walled = false;
 
@@ -297,6 +351,8 @@ async function buildThreadsPayload(url) {
     const rawMetadata = await fetchThreadsMetadata(canonicalUrl);
     const post = threadsPostRef(canonicalUrl, rawMetadata);
     const payload = buildThreadsCardPayload(canonicalUrl, rawMetadata, viewerUrls);
+    const threadsCard = cardCandidate(canonicalUrl, rawMetadata, payload);
+    if (threadsCard) payload.threadsCard = threadsCard;
     if (!post) return payload;
     // Lazy: translation-preview reads threadsCardText from this module.
     const { addTranslationButton } = require("../translation-preview");
@@ -330,6 +386,8 @@ async function buildThreadsPayload(url) {
 
 module.exports = {
   buildThreadsPayload,
+  buildResolvedThreadsPayload,
+  threadsEmbedText,
   buildReplyDescription,
   buildThreadsViewerUrls,
   buildThreadsLocalFallback,

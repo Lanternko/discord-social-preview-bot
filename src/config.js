@@ -304,6 +304,10 @@ module.exports = {
   SUPPRESS_ORIGINAL_EMBEDS:
     (process.env.SUPPRESS_ORIGINAL_EMBEDS || "true").toLowerCase() === "true",
   REPLY_MODE: (process.env.REPLY_MODE || "reply").toLowerCase(),
+  THREADS_TEXT_CARD_ENABLED:
+    (process.env.THREADS_TEXT_CARD_ENABLED || "true").toLowerCase() === "true",
+  THREADS_TEXT_CARD_TIMEOUT_MS: parsePositiveIntEnv("THREADS_TEXT_CARD_TIMEOUT_MS", 5000),
+  THREADS_TEXT_CARD_MAX_CONCURRENT: parsePositiveIntEnv("THREADS_TEXT_CARD_MAX_CONCURRENT", 2),
   // GraphQL fast path (see src/threads-graphql.js). Off switch is here rather
   // than in the module so a bad doc_id can be worked around from .env alone:
   // Meta rotates doc_id occasionally, and when it does every call errors out and

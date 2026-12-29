@@ -211,10 +211,14 @@ async function main() {
   const hidden = interaction('spoiler-reader');
   hidden.message.flags.has = flag => flag === MessageFlags.IsComponentsV2;
   await handleTranslationInteraction(hidden, client, deps);
-  assert.deepEqual(hidden.events, [
-    ['deferReply', { flags: MessageFlags.Ephemeral }],
-    ['editReply', { content: '更新不會重置你的進度。', allowedMentions: { parse: [] } }],
-  ]);
+  assert.deepEqual(hidden.events.map(event => event[0]), ['deferReply', 'editReply']);
+  assert.equal(hidden.events[0][1].flags, MessageFlags.Ephemeral);
+  const privateBody = hidden.events[1][1];
+  assert.equal(privateBody.content, undefined);
+  assert.equal(privateBody.flags, MessageFlags.IsComponentsV2);
+  assert.equal(privateBody.components[0].spoiler, true);
+  assert.equal(privateBody.components[0].components[0].content, '> 更新不會重置你的進度。');
+  assert.deepEqual(privateBody.allowedMentions.parse, []);
   const translatedLink = { content: 'https://fxtwitter.com/i/status/123456789\n-# 繁體中文翻譯\n> 更新不會重置你的進度。', embeds: [] };
   const original = interaction('alice', 'original', { message: translatedLink });
   await handleTranslationInteraction(original, client, deps);
@@ -258,7 +262,7 @@ async function main() {
   assert.equal(reservations, 2);
   // Threads: the button rides on the bot's own card; its id carries the author
   // so a click can refetch the post, and the card text includes reply context.
-  const { threadsPostRef, threadsCardText } = require('../src/platforms/threads');
+  const { threadsPostRef, threadsCardText, threadsEmbedText } = require('../src/platforms/threads');
   const threadsUrl = 'https://www.threads.com/@some.user/post/DAbc_12-xy';
   const threadsMeta = { postText: 'The update does not reset your progress.', description: 'The update does not reset your progress.', ancestors: [{ author: 'root', text: 'Is the event over?' }] };
   const threadsPost = threadsPostRef(threadsUrl, threadsMeta);
@@ -279,6 +283,7 @@ async function main() {
   assert.deepEqual(tClick.events.map(e => e[0]), ['update', 'editReply']);
   assert.equal(tClick.events[0][1].components[0].toJSON().components[0].custom_id, 'ttranslate:busy:some.user/DAbc_12-xy');
   const tLead = tClick.events[1][1].embeds[0].toJSON();
+  assert.ok(tLead.description.startsWith('> **@root**\n> 活動結束了嗎？'));
   assert.ok(tLead.description.endsWith('↳ 更新不會重置你的進度。'));
   assert.equal(tLead.footer.text, 'Threads · 繁體中文翻譯');
   assert.equal(tClick.events[1][1].components[0].toJSON().components[0].custom_id, 'ttranslate:original:some.user/DAbc_12-xy');
@@ -288,6 +293,134 @@ async function main() {
   assert.equal(tBack.events[1][1].embeds[0].toJSON().description, cardText);
   assert.equal(tBack.events[1][1].embeds[0].toJSON().footer.text, 'Threads');
   assert.equal(threadsFetches, 1);
+  const escapedOriginal = threadsEmbedText({
+    ...threadsMeta, ancestors: [{ author: 'root_name', text: 'Is the event over?' }],
+  });
+  for (const [handle, expected] of [
+    ['root_name', '> **@root\\_name**'],
+    ['root\\_name', '> **@root\\_name**'],
+    ['other_name', '> \\*\\*@other\\_name\\*\\*'],
+  ]) {
+    const translated = renderInPlace(threadsCard, threadsPost,
+      `> **@${handle}**\n> 活動結束了嗎？`, true, escapedOriginal);
+    assert.equal(translated.embeds[0].toJSON().description, expected + '\n> 活動結束了嗎？');
+  }
+  const noMentions = { parse: [], repliedUser: false };
+  for (const click of [tClick, tBack, failed]) {
+    for (const [event, body] of click.events) {
+      if (['update', 'editReply'].includes(event)) assert.deepEqual(body.allowedMentions, noMentions);
+    }
+  }
+  const onlyQuote = { quotedPost: { author: 'writer', text: '[a](https://example.org) || **original** @everyone' } };
+  assert.equal(threadsCardText(onlyQuote), onlyQuote.quotedPost.text);
+  assert.ok(threadsCardText(onlyQuote, true).includes(onlyQuote.quotedPost.text));
+  const quoteMessage = { content: '', embeds: [new EmbedBuilder()
+    .setURL('https://www.threads.com/@q/post/Q123456').setFooter({ text: 'Threads' }).toJSON()] };
+  const quoteClick = interaction('quote-reader', 'translate', { message: quoteMessage });
+  quoteClick.customId = 'ttranslate:translate:q/Q123456';
+  const quoteDeps = {
+    ...deps, fetchThreadsMetadata: async () => onlyQuote,
+    requestTranslation: async text => {
+      assert.equal(text, onlyQuote.quotedPost.text);
+      return { text: '[a](https://example.org) || **譯文** @everyone' };
+    },
+  };
+  await handleTranslationInteraction(quoteClick, client, quoteDeps);
+  const translatedQuote = quoteClick.events[1][1].embeds[0].toJSON();
+  assert.equal(translatedQuote.description, '\\[a\\]\\(https:\u200b//example.org\\) \\|\\| \\*\\*譯文\\*\\* @\u200beveryone');
+  const restoreQuote = interaction('quote-reader', 'original', { message: { content: '', embeds: [translatedQuote] } });
+  restoreQuote.customId = 'ttranslate:original:q/Q123456';
+  await handleTranslationInteraction(restoreQuote, client, quoteDeps);
+  assert.equal(restoreQuote.events[1][1].embeds[0].toJSON().description,
+    translatedQuote.description.replace('譯文', 'original'));
+
+  // Real outgoing shape plus a stateful Discord edit model. An explicit
+  // attachments array replaces the originals and files always add uploads.
+  const { resolveOutgoing } = require('../src/discord-io');
+  const initial = await resolveOutgoing({
+    ...threadsOut, threadsCard: { canonicalUrl: threadsUrl, metadata: threadsMeta },
+  }, { inGuild: () => false }, { renderThreadsCard: async () => Buffer.from('fixture') });
+  const attachment = { id: 'original-file-id', name: initial.files[0].name };
+  const state = { id: 'png-message', content: initial.content, components: initial.components,
+    attachments: [attachment], embeds: [] };
+  const edits = [];
+  let reuploads = 0;
+  const edit = async patch => {
+    edits.push(patch);
+    if ('attachments' in patch) state.attachments = [...patch.attachments];
+    for (const file of patch.files || []) {
+      state.attachments.push({ id: String(++reuploads), name: file.name });
+    }
+    if ('content' in patch) state.content = patch.content;
+    if ('components' in patch) state.components = patch.components;
+  };
+  function pngClick(user) {
+    const click = interaction(user, 'translate', { message: state });
+    click.customId = state.components[0].toJSON().components[0].custom_id;
+    click.update = click.editReply = edit;
+    return click;
+  }
+  let pngFetches = 0;
+  let pngReservations = 0;
+  const pngDeps = {
+    fetchThreadsMetadata: async () => { pngFetches++; return threadsMeta; },
+    reserveTranslation: () => { pngReservations++; return {}; },
+    requestTranslation: async text => {
+      assert.ok(text.includes('Is the event over?'));
+      return { text: '測試 || @everyone **粗體** [連結](https://example.com/)\n' + '👨‍👩‍👧‍👦'.repeat(300) };
+    },
+  };
+  for (let round = 0; round < 2; round++) {
+    const first = pngClick('png-translator');
+    const other = pngClick('other-user');
+    await Promise.all([handleTranslationInteraction(first, client, pngDeps),
+      handleTranslationInteraction(other, client, pngDeps)]);
+    assert.deepEqual(other.events.map(e => e[0]), ['reply']);
+    assert.equal(other.events[0][1].flags, MessageFlags.Ephemeral);
+    assert.ok(state.content.startsWith(`<${threadsUrl}>\n-# 繁體中文翻譯\n> `));
+    assert.ok(state.content.length <= 2000);
+    assert.ok(state.content.includes('\\|\\|') && state.content.includes('\\*\\*粗體\\*\\*'));
+    assert.doesNotMatch(state.content, /@everyone|https:\/\/example/);
+    assert.match(state.content, /\n> (?:👨‍👩‍👧‍👦)+\n> …（太長了，完整內容請開原文）$/u);
+    assert.deepEqual(state.attachments, [attachment]);
+    assert.match(pngClick('check').customId, /:original:/);
+    await handleTranslationInteraction(pngClick('png-reader'), client, pngDeps);
+    assert.equal(state.content, `<${threadsUrl}>`);
+    assert.equal(state.attachments.length, 1);
+    assert.equal(state.attachments[0], attachment);
+    assert.equal(state.attachments[0].name, 'threads.png');
+  }
+  assert.equal(pngFetches, 1);
+  assert.equal(pngReservations, 1);
+  assert.equal(reuploads, 0);
+  assert.equal(edits.length, 6);
+  const uncachedBack = pngClick('after-restart');
+  uncachedBack.customId = 'ttranslate:original:user/Uncached';
+  uncachedBack.message.content += '\n-# 繁體中文翻譯\n> 翻譯';
+  await handleTranslationInteraction(uncachedBack, client, pngDeps);
+  assert.equal(pngFetches, 1, 'restoring a bare PNG never refetches');
+  const failedPng = pngClick('failed-png');
+  failedPng.customId = 'ttranslate:translate:user/Failed';
+  await handleTranslationInteraction(failedPng, client, { fetchThreadsMetadata: async () => null });
+  assert.equal(failedPng.events[0][0], 'followUp');
+  assert.match(pngClick('check').customId, /:translate:/);
+  assert.ok(edits.every(patch => !('attachments' in patch || 'files' in patch)));
+  assert.deepEqual(state.attachments, [attachment]);
+  const beforeHidden = edits.length;
+  const hiddenPng = pngClick('hidden-png');
+  hiddenPng.customId = 'ttranslate:translate:some.user/DAbc_12-xy';
+  hiddenPng.message.flags = MessageFlags.IsComponentsV2 | MessageFlags.SuppressEmbeds;
+  hiddenPng.editReply = async body => hiddenPng.events.push(['private', body]);
+  await handleTranslationInteraction(hiddenPng, client, pngDeps);
+  assert.equal(edits.length, beforeHidden);
+  assert.equal(hiddenPng.events[0][1].flags, MessageFlags.Ephemeral);
+  assert.equal(hiddenPng.events[1][1].components[0].spoiler, true);
+  assert.doesNotMatch(JSON.stringify(hiddenPng.events), /@everyone|https:\/\/example/);
+  const tooLong = { ...threadsPost, id: 'a'.repeat(64) + '/' + 'B'.repeat(40) };
+  assert.equal(addTranslationButton({}, tooLong).components, undefined);
+  const exactId = 'a'.repeat(64) + '/' + 'B'.repeat(100 - 65 - 'ttranslate:translate:'.length);
+  const exact = addTranslationButton({}, { ...threadsPost, id: exactId });
+  assert.equal(exact.components[0].toJSON().components[0].custom_id.length, 100);
   const forged = interaction('frank', 'translate');
   forged.customId = 'ttranslate:translate:../../evil';
   await handleTranslationInteraction(forged, client, threadsDeps);

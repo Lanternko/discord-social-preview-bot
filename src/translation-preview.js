@@ -1,11 +1,11 @@
-const { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, MessageFlags } = require('discord.js');
+const { ContainerBuilder, TextDisplayBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, MessageFlags } = require('discord.js');
 const { createHash } = require('node:crypto');
 const { fetchTweetMeta } = require('./platforms/twitter');
 const { fetchThreadsMetadata } = require('./probe');
-const { threadsCardText } = require('./platforms/threads');
+const { threadsCardText, threadsEmbedText } = require('./platforms/threads');
 const { requestTranslationWithRetry, PROMPT_VERSION } = require('./ai/translation');
 const { translationAvailable, reserveTranslation } = require('./ai/translation-policy');
-const { trimDescription } = require('./utils');
+const { escapeDiscordText, trimDescription } = require('./utils');
 
 // Both caches live a day: a big server keeps clicking an old post long after
 // the first translation, and every repeat within the day should cost nothing.
@@ -16,6 +16,8 @@ const CACHE_MAX = 500;
 const cache = new Map();
 const metaCache = new Map();
 const cooldowns = new Map();
+const translatingMessages = new Set();
+const noMentions = { parse: [], repliedUser: false };
 let active = 0;
 
 // Each platform the button works on. `id` is what rides in the button's
@@ -41,11 +43,11 @@ const SOURCES = {
     footer: 'Threads',
     cardMark: id => `/post/${id.split('/')[1]}`,
     cardLimit: 4000,
-    async fetch(id, deps) {
+    async fetch(id, deps, plain) {
       const [user, code] = id.split('/');
       const meta = await (deps.fetchThreadsMetadata || fetchThreadsMetadata)(`https://www.threads.com/@${user}/post/${code}`);
-      const text = threadsCardText(meta);
-      return text ? { text } : null;
+      const text = threadsCardText(meta, plain);
+      return text ? { text, embedText: plain ? null : threadsEmbedText(meta) } : null;
     },
   },
 };
@@ -61,7 +63,7 @@ function parseCustomId(customId) {
   for (const [source, spec] of Object.entries(SOURCES)) {
     if (!customId?.startsWith(spec.prefix)) continue;
     const match = /^(translate|original):(.+)$/.exec(customId.slice(spec.prefix.length));
-    if (!match || !spec.id.test(match[2])) return { known: true };
+    if (!match || !validButtonId(source, match[2])) return { known: true };
     return { known: true, action: match[1], post: { source, id: match[2] } };
   }
   return { known: false };
@@ -103,9 +105,16 @@ function enabled() {
 
 const LABELS = { translate: '翻譯成繁體中文', original: '查看原文', busy: '⏳ 翻譯中…' };
 
+function validButtonId(source, id) {
+  const spec = SOURCES[source];
+  // 'translate' is the longest action. Also reserve its space on restore.
+  return Boolean(spec && spec.id.test(id) && `${spec.prefix}translate:${id}`.length <= 100);
+}
+
 // `busy` is the locked placeholder shown while the model runs; disabled, so
 // its id never reaches the handler.
 function buttons(post, action = 'translate') {
+  if (!validButtonId(post.source, post.id)) return [];
   return [new ActionRowBuilder().addComponents(new ButtonBuilder()
     .setCustomId(`${SOURCES[post.source].prefix}${action}:${post.id}`)
     .setStyle(ButtonStyle.Secondary)
@@ -121,6 +130,7 @@ function addTranslationButton(payload, meta, selfCard = null) {
   const post = toPost(meta);
   if (!enabled() || !post.id || !isForeignPost(post)) return payload;
   const components = buttons(post);
+  if (!components.length) return payload;
   const deferred = payload.nativeEmbedCheck ? {
     translationStub: { statusId: post.id },
     ...(selfCard ? { selfCard: { ...selfCard, components } } : {}),
@@ -145,7 +155,7 @@ function preferSelfCards(payloads, swap) {
 // the minimum a non-V2 message needs. Clicking quotes the translation into it
 // through the same renderInPlace link path.
 function buildTranslationStub({ statusId }) {
-  return { content: '-# 🌐', components: buttons({ source: 'x', id: statusId }), allowedMentions: { parse: [], repliedUser: false } };
+  return { content: '-# 🌐', components: buttons({ source: 'x', id: statusId }), allowedMentions: noMentions };
 }
 
 async function sendTranslationStubs(message, payloads) {
@@ -178,27 +188,60 @@ function isBotCard(message, post) {
     && Boolean(lead.url?.includes(spec.cardMark(post.id)));
 }
 
+const graphemes = new Intl.Segmenter('zh-Hant', { granularity: 'grapheme' });
+
 function quote(text, budget) {
-  const quoted = text.trim().split('\n').map(line => `> ${line}`).join('\n');
-  if (quoted.length <= budget) return quoted;
   const tail = '\n> …（太長了，完整內容請開原文）';
-  return quoted.slice(0, Math.max(0, budget - tail.length)) + tail;
+  if (budget < 3) return '';
+  // Disable autolinks before measuring and account for escapes and line
+  // prefixes as part of each indivisible grapheme, including ZWJ sequences.
+  const plain = text.trim().replace(/\r\n?/g, '\n').replace(/https?:(?=\/\/)/gi, '$&\u200b')
+    .replace(/@/g, '@\u200b');
+  let out = '> ';
+  let cut = 0;
+  for (const { segment } of graphemes.segment(plain)) {
+    const token = segment === '\n' ? '\n> ' : segment.replace(/[\\`*_~|<>\[\]()#]/g, '\\$&');
+    if (out.length + token.length > budget) {
+      return cut ? out.slice(0, cut) + tail : '> …';
+    }
+    out += token;
+    if (out.length + tail.length <= budget) cut = out.length;
+  }
+  return out;
 }
 
-function renderInPlace(message, meta, text, translated) {
+function threadsEmbedTranslation(text, originalEmbedText) {
+  // Preserve only quote prefixes that the original renderer put on the
+  // same line. Never give the model control over links or author markup.
+  const original = originalEmbedText?.split('\n') || [];
+  return text.split('\n').map((line, i) => {
+    if (!original[i]?.startsWith('> ') || !line.startsWith('> ')) return escapeDiscordText(line);
+    if (line === original[i]) return original[i];
+    // The translator receives raw handles while the embed escapes underscores.
+    const header = line.match(/^> \*\*(@[A-Za-z0-9._]{1,64})\*\*$/);
+    if (header && original[i] === `> **${escapeDiscordText(header[1])}**`) return original[i];
+    return '> ' + escapeDiscordText(line.slice(2));
+  }).join('\n');
+}
+
+function renderInPlace(message, meta, text, translated, originalEmbedText) {
   const post = toPost(meta);
   const components = buttons(post, translated ? 'original' : 'translate');
   if (isBotCard(message, post)) {
     const [lead, ...rest] = message.embeds;
     const footer = lead.footer.text.split(CARD_MARK)[0];
+    const description = post.source === 'threads'
+      ? (!translated && originalEmbedText) || threadsEmbedTranslation(text, originalEmbedText)
+      : text;
     const embed = EmbedBuilder.from(lead)
-      .setDescription(trimDescription(text, translated ? 4000 : SOURCES[post.source].cardLimit))
+      .setDescription(trimDescription(description, translated ? 4000 : SOURCES[post.source].cardLimit))
       .setFooter({ text: translated ? footer + CARD_MARK : footer, iconURL: lead.footer.iconURL || undefined });
-    return { embeds: [embed, ...rest], components, allowedMentions: { parse: [] } };
+    return { embeds: [embed, ...rest], components, allowedMentions: noMentions };
   }
   const base = (message.content || '').split(LINK_MARK)[0];
-  const content = translated ? base + LINK_MARK + quote(text, CONTENT_LIMIT - base.length - LINK_MARK.length) : base;
-  return { content, components, allowedMentions: { parse: [] } };
+  const budget = CONTENT_LIMIT - base.length - LINK_MARK.length;
+  const content = translated && budget >= 3 ? base + LINK_MARK + quote(text, budget) : base;
+  return { content, components, allowedMentions: noMentions };
 }
 
 function recall(map, key, now) {
@@ -219,12 +262,12 @@ function remember(map, key, entry, now) {
 // The message alone can't give the original back: a translated card shows the
 // translation, an X card's own text is cut at 1024 chars, and a stub has none.
 // So the post is fetched by id once and reused for every later toggle.
-async function originalPost(post, deps) {
-  const key = `${post.source}:${post.id}`;
+async function originalPost(post, deps, plain) {
+  const key = `${post.source}:${post.id}:${plain ? 'plain' : 'embed'}`;
   const now = Date.now();
   const hit = recall(metaCache, key, now);
   if (hit) return hit.original;
-  const original = await SOURCES[post.source].fetch(post.id, deps);
+  const original = await SOURCES[post.source].fetch(post.id, deps, plain);
   if (original?.text) remember(metaCache, key, { original }, now);
   return original;
 }
@@ -251,42 +294,75 @@ async function translateCached(text, deps, userId, guildId) {
   finally { active--; }
 }
 
+function hasFlag(message, flag) {
+  return message?.flags?.has?.(flag) ?? ((message?.flags & flag) !== 0);
+}
+
+function hiddenTranslation(text) {
+  const container = new ContainerBuilder().setSpoiler(true)
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(quote(text, CONTENT_LIMIT)));
+  return {
+    flags: MessageFlags.IsComponentsV2,
+    components: [container.toJSON()],
+    allowedMentions: noMentions,
+  };
+}
+
 async function handleTranslationInteraction(interaction, client, deps = {}) {
   if (!interaction.isButton?.()) return false;
   const { known, action, post } = parseCustomId(interaction.customId);
   if (!known) return false;
-  // Ephemeral cards are the retired private-card design; their buttons are dead.
-  const privateMessage = Boolean(interaction.message?.flags?.has(MessageFlags.Ephemeral));
-  if (!post || !enabled() || interaction.message?.author?.id !== client.user.id || privateMessage) {
+  const message = interaction.message;
+  if (!post || !enabled() || message?.author?.id !== client.user.id || hasFlag(message, MessageFlags.Ephemeral)) {
     await interaction.reply({ content: '這個翻譯按鈕目前無法使用。', flags: MessageFlags.Ephemeral });
     return true;
   }
+  if (translatingMessages.has(message.id)) {
+    await interaction.reply({ content: '這則訊息正在處理，請稍後再試。', flags: MessageFlags.Ephemeral });
+    return true;
+  }
+  translatingMessages.add(message.id);
+  try {
+    return await updateTranslation(interaction, post, action, deps);
+  } finally {
+    translatingMessages.delete(message.id);
+  }
+}
+
+async function updateTranslation(interaction, post, action, deps) {
   const translated = action === 'translate';
   // A translation takes seconds and deferUpdate shows nothing, so the button
   // itself turns into a locked 翻譯中… right away (also stops double clicks).
   // 查看原文 needs no model call and stays a plain ack.
   // A spoiler is revealed per viewer. Never edit its public container.
-  const spoiler = interaction.message?.flags?.has(MessageFlags.IsComponentsV2);
+  const spoiler = hasFlag(interaction.message, MessageFlags.IsComponentsV2);
   if (spoiler) await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-  else if (translated) await interaction.update({ components: buttons(post, 'busy') });
+  else if (translated) await interaction.update({ components: buttons(post, 'busy'), allowedMentions: noMentions });
   else await interaction.deferUpdate();
   try {
-    const original = await originalPost(post, deps);
+    // An attachment/link edit must omit both files and attachments entirely.
+    // Restoring the link needs neither a refetch nor a second upload.
+    const botCard = isBotCard(interaction.message, post);
+    if (!translated && !spoiler && !botCard) {
+      await interaction.editReply(renderInPlace(interaction.message, post, '', false));
+      return true;
+    }
+    const original = await originalPost(post, deps, post.source === 'threads' && !botCard);
     if (!original?.text || original.text.length > 12000) throw new Error('Post unavailable');
     const result = translated ? await translateCached(original.text, deps, interaction.user.id, interaction.guildId) : { text: original.text };
     if (spoiler) {
-      await interaction.editReply({ content: trimDescription(result.text, 2000), allowedMentions: { parse: [] } });
+      await interaction.editReply(hiddenTranslation(result.text));
       return true;
     }
-    await interaction.editReply(renderInPlace(interaction.message, post, result.text, translated));
+    await interaction.editReply(renderInPlace(interaction.message, post, result.text, translated, original.embedText));
   } catch {
     if (spoiler) {
-      await interaction.editReply({ content: '目前無法翻譯，請稍後再試或開啟原文。' });
+      await interaction.editReply(hiddenTranslation('目前無法翻譯，請稍後再試或開啟原文。'));
       return true;
     }
     // Only the failure is private: the public preview goes back to how it was.
-    if (translated) await interaction.editReply({ components: buttons(post) }).catch(() => {});
-    await interaction.followUp({ content: '目前無法翻譯，請稍後再試或開啟原文。', flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+    if (translated) await interaction.editReply({ components: buttons(post), allowedMentions: noMentions }).catch(() => {});
+    await interaction.followUp({ content: '目前無法翻譯，請稍後再試或開啟原文。', flags: MessageFlags.Ephemeral, allowedMentions: noMentions });
   }
   return true;
 }

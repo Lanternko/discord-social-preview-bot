@@ -5,6 +5,18 @@ function trimDescription(text, limit) {
   return `${text.slice(0, limit - 1).trimEnd()}…`;
 }
 
+// Escape external text before adding our own Discord quoting/author marks.
+// Break mass mentions and auto-links even when a fallback is a TextDisplay.
+function escapeDiscordText(text) {
+  if (!text) return text;
+  return text.replace(/\r\n?/g, "\n")
+    .replace(/https?:(?=\/\/)/gi, "$&\u200b")
+    .replace(/@(?=everyone|here|[!&]?\d+)/gi, "@\u200b")
+    .replace(/[\\`*_~|<>\[\]()#]/g, "\\$&")
+    .replace(/^([ \t]*)([-+])(?=\s)/gm, "$1\\$2")
+    .replace(/^([ \t]*\d+)\.(?=\s)/gm, "$1\\.");
+}
+
 function pickRandom(arr) {
   return arr[Math.floor(Math.random() * arr.length)];
 }
@@ -33,4 +45,4 @@ function humanReactionCount(reaction) {
   return Math.max(0, count - (reaction?.me ? 1 : 0));
 }
 
-module.exports = { trimDescription, pickRandom, sanitizeName, humanReactionCount };
+module.exports = { escapeDiscordText, trimDescription, pickRandom, sanitizeName, humanReactionCount };

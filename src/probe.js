@@ -124,6 +124,16 @@ function isThreadsLoginWall(metadata) {
 // The single shape buildThreadsPayload reads, whichever source produced it.
 function normalizeThreadsMetadata(metadata) {
   return {
+    code: metadata.code ?? null,
+    author: metadata.author ?? null,
+    avatarUrl: metadata.avatarUrl ?? null,
+    verified: metadata.verified ?? null,
+    takenAt: metadata.takenAt ?? null,
+    text: metadata.text ?? metadata.postText ?? null,
+    likeCount: metadata.likeCount ?? null,
+    replyCount: metadata.replyCount ?? null,
+    isReply: metadata.isReply ?? null,
+    quotedPost: metadata.quotedPost ?? null,
     title: metadata.title,
     description: metadata.description,
     image: metadata.image,
@@ -163,7 +173,7 @@ function isRedirectedOffPost(metadata) {
 // recovery (and finally the local "預覽載入失敗" embed) get their turn.
 function isContentlessStub(metadata) {
   if (!metadata) return false;
-  if (metadata.description || metadata.postText) return false;
+  if (metadata.description || metadata.postText || metadata.text || metadata.quotedPost?.text) return false;
   if (metadata.image || metadata.video) return false;
   if ((metadata.imageCount || 0) > 0 || (metadata.videoCount || 0) > 0) {
     return false;
@@ -222,7 +232,7 @@ async function fetchThreadsMetadataViaProbe(url) {
       );
     }
     logThreadsMetadata(salvaged, "playwright-subprocess", " login-wall-salvaged");
-    return normalizeThreadsMetadata(salvaged);
+    return { ...normalizeThreadsMetadata(salvaged), walled: true };
   }
 
   if (isContentlessStub(metadata)) {
@@ -247,12 +257,14 @@ async function fetchThreadsMetadataViaProbe(url) {
 async function supplementThreadsMedia(url, metadata) {
   try {
     const probed = await fetchThreadsMetadataViaProbe(url);
+    if (probed.walled) metadata = { ...metadata, walled: true };
     if (!probed.targetPostFound) return metadata;
     const images = probed.images || [];
     if (!images.length && !probed.video && !probed.videoCount) return metadata;
     console.log(`[threads-meta] graphql text supplemented with post media ${url}`);
     return {
       ...metadata,
+      mediaFromProbe: true,
       image: images[0] || null,
       images,
       imageSizes: null,
@@ -263,7 +275,7 @@ async function supplementThreadsMedia(url, metadata) {
     };
   } catch (error) {
     console.log(`[threads-meta] media supplement miss: ${error.message} ${url}`);
-    return metadata;
+    return error.walled ? { ...metadata, walled: true } : metadata;
   }
 }
 
