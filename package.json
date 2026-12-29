@@ -18,7 +18,7 @@
     "test:voice": "node scripts/smoke-voice.js",
     "test:skills": "node scripts/smoke-skills.js",
     "memory:setup": "node scripts/setup-memory-model.js",
-    "test:memory": "node scripts/smoke-memory.js",
+    "test:memory": "node scripts/smoke-memory.js && node scripts/smoke-live-chat.js",
     "test:repost": "node scripts/smoke-repost.js"
   },
   "engines": {

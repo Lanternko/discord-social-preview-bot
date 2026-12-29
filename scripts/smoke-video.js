@@ -284,8 +284,16 @@ const REEL = "https://www.instagram.com/reel/DcA0yXWMF4E/";
   await it("downloads only for a question, and never past the daily quota", async () => {
     const { generateAIReply, isQuotaReply } = require("../src/ai/chain");
     let loads = 0;
+    const readableGuild = {
+      id: QUOTA_GUILD,
+      members: { fetch: async ({ user }) => ({ id: user }), fetchMe: async () => ({ id: BOT }) },
+      channels: { fetch: async id => ({
+        id, guildId: QUOTA_GUILD, type: require("discord.js").ChannelType.GuildText,
+        permissionsFor: () => ({ has: () => true }),
+      }) },
+    };
     const ask = (text, videoQuestion) => generateAIReply(message("20", text, {
-      guildId: QUOTA_GUILD,
+      guildId: QUOTA_GUILD, guild: readableGuild,
       createdTimestamp: Date.now(),
       mentions: { users: new Map(), has: () => false },
       member: { displayName: "u" },

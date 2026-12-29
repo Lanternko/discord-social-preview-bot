@@ -1427,6 +1427,34 @@ it("attributes someone else's post by name", () => {
 });
 
 console.log("ai-memory");
+it("recall requires a request or a shared conversation, not just past tense", () => {
+  const { wantsRecall } = require("../src/ai/conversation-recall");
+  assert.equal(wantsRecall, memoryDetails.detectMemoryRecallIntent);
+  for (const text of ["我上次吃拉麵超好吃", "他之前也遇過", "剛剛說過了", "我記得他說過", "你記得帶傘喔", "這是童年回憶"]) {
+    assert.equal(wantsRecall(text), false, text);
+  }
+  for (const text of ["你還記得我上次點的麵嗎", "之前跟你聊過的那家店", "共同事件有哪些", "這個頻道之前聊過的露營",
+    "幫我回想一下", "Do you remember our trip?", "你記得我哪些事"]) {
+    assert.equal(wantsRecall(text), true, text);
+  }
+});
+
+it("mention rendering keeps safe names in order and out of command matching", () => {
+  const { mentionText } = require("../src/ai/chat/mentions");
+  const message = {
+    content: "<@!99> <@&88> 你覺得 <@!2> 說得對嗎 <@3> <@4> <@&77>",
+    guild: { members: { me: { roles: { botRole: { id: "88" } } } } },
+    client: { user: { id: "99" } },
+    mentions: {
+      members: new Map([["2", { displayName: "小明" }]]),
+      users: new Map([["3", { globalName: "抽籤\n<@123>" }]]),
+    },
+  };
+  const { text, intentText } = mentionText(message);
+  assert.equal(text, "你覺得 @小明 說得對嗎 @抽籤 ＜＠123＞ @群友 <@&77>");
+  assert.equal(intentText, "你覺得  說得對嗎   <@&77>");
+});
+
 it("recalls only retained pairs in the requested scope and erases membership", () => {
   const { conversationScope, wantsRecall } = require("../src/ai/conversation-recall");
   const scope = (id, content) => conversationScope({
@@ -1797,10 +1825,11 @@ it("detailed tier expands A+ beyond brief", () => {
   assert.ok(TIERS.detailed.aMax > TIERS.brief.aMax);
   assert.ok(TIERS.detailed.eMax > TIERS.brief.eMax);
 });
-it("brief has no group context, standard/detailed do", () => {
-  assert.equal(TIERS.brief.groupContextCount, 0);
-  assert.ok(TIERS.standard.groupContextCount > 0);
-  assert.ok(TIERS.detailed.groupContextCount > 0);
+it("brief sees eight messages without learning from the live window", () => {
+  assert.equal(TIERS.brief.groupContextCount, 8);
+  assert.equal(TIERS.brief.learnGroupContext, false);
+  assert.equal(TIERS.standard.learnGroupContext, true);
+  assert.equal(TIERS.detailed.learnGroupContext, true);
 });
 it("standard/detailed keep 15 group-context messages", () => {
   assert.equal(TIERS.standard.groupContextCount, 15);

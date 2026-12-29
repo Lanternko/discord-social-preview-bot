@@ -407,7 +407,7 @@ function getTierModelLabel(tierKey) {
 
 function getTierContextLabel(tierConfig) {
   if (!tierConfig.groupContextCount) return "不讀群組脈絡";
-  return `會讀被 @ 前最近 ${tierConfig.groupContextCount} 則非 bot 訊息`;
+  return `會讀同頻道近 10 分鐘內最多 ${tierConfig.groupContextCount} 則對話（含西寶的回覆）`;
 }
 
 function getTierQuotaLine(tierKey, { hasKey, isWhitelisted, usage }) {

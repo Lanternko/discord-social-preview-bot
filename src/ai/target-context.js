@@ -14,6 +14,7 @@ const memoryPrefs = require("../memory-preferences");
 // that — only for an explicit imitation target — lifts the usual "don't recite"
 // rule so the model can lean into their actual phrasing.
 
+const { mentionName } = require("./chat/mentions");
 const { sanitizeName } = require("../utils");
 const { confirmedAliases } = require("../user-profile-store");
 
@@ -128,17 +129,12 @@ function resolveTargets(message, text, groupEntries, profiles, imitation) {
 
   // 1. @mentions — explicit and reliable, so honoured even without imitation
   //    intent (lets 西寶 know who's being referenced when discussing someone).
-  const mentioned = message?.mentions?.users;
-  if (mentioned && typeof mentioned.forEach === "function") {
-    mentioned.forEach((u) => {
-      if (!u || u.id === botId) return;
-      targets.set(u.id, {
-        userId: u.id,
-        displayName: u.displayName || u.globalName || u.username || nameFor(u.id),
-        via: "mention",
-      });
-    });
-  }
+  const addMention = (id, bot) => {
+    if (!id || bot || id === botId || targets.has(id)) return;
+    targets.set(id, { userId: id, displayName: mentionName(message, id), via: "mention" });
+  };
+  message?.mentions?.users?.forEach?.(u => addMention(u?.id, u?.bot));
+  message?.mentions?.members?.forEach?.((m, id) => addMention(id, m?.user?.bot));
 
   // 2/3. Self + named matching only under imitation intent, so casual
   //      name-drops don't drag in profiles or trigger a sample fetch.
@@ -182,7 +178,8 @@ async function fetchUserSamples(channel, userId, beforeMessageId, botId, max = M
   for (const m of messages.values()) {
     // newest-first
     if (!memoryPrefs.canUseMessage(m, channel.guildId ?? m.guildId)) continue;
-    if (m.author?.id !== userId) continue;
+    if (m.author?.id !== userId || m.author.bot || m.system || m.webhookId) continue;
+    if (m.channelId && m.channelId !== channel.id) continue;
     if (botId && m.mentions?.users?.has?.(botId)) continue;
     const content = (m.content || "").replace(/\s+/g, " ").trim();
     if (!content) continue;

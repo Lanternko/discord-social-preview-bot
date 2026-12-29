@@ -1,3 +1,4 @@
+const { detectMemoryRecallIntent } = require("./chat/intent");
 // Second tier of long-term memory: picking which DETAILS (see the detail pool
 // in user-profile-store.js) a reply gets to see. The outline is always in the
 // system prompt; details are the long tail, so they only come in when
@@ -28,20 +29,6 @@ const STOP_TOKENS = new Set([
   "感覺", "問題", "為什", "麼樣", "要不", "不要", "幹嘛", "哈哈", "今晚", "明天",
   "the", "and", "you", "lol",
 ]);
-
-function detectMemoryRecallIntent(text) {
-  if (!text || typeof text !== "string") return false;
-  const t = normalizeSearch(text);
-  // 「你記得我嗎」「你還認識他嗎」
-  if (/你(還)?(記得|記住|認識|了解|瞭解)(我|他|她)/.test(t)) return true;
-  // 「你記得 XX 哪些事」— 知道 is left out: 「你知道明天要幹嘛」 is not recall.
-  if (/(記得|記住|了解|瞭解)[^\s，。？?！!]{0,10}?(哪些|多少|什麼事)/.test(t)) return true;
-  // 「你對我有什麼印象」「關於 XX 的記憶」
-  if (/(對|關於)[^\s，。？?！!]{1,10}?(有)?(什麼|哪些)?(印象|記憶)/.test(t)) return true;
-  // 「我是怎樣的人」「XX 是個什麼樣的人」
-  if (/是(一個|個)?(怎樣|怎麼樣|什麼樣|甚麼樣)的人/.test(t)) return true;
-  return false;
-}
 
 // Tokens shared by most of a person's pool describe the person in general,
 // not one detail — dropped as an in-pool stoplist (IDF-style).

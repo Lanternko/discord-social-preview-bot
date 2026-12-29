@@ -1,3 +1,4 @@
+const { wantsRecall } = require("./chat/intent");
 const { normalizeSearch, searchTerms, matchText } = require("./memory-search");
 const { sanitizeName } = require("../utils");
 
@@ -27,10 +28,6 @@ function inScope(turn, scope, userId) {
     && ids.length === scope.members.length && ids.every((id, i) => id === scope.members[i]);
 }
 
-function wantsRecall(query) {
-  return /共同事件|共同行程|你.{0,2}記得|記得.{0,30}[嗎呢?？]|記不記得|回想|回憶|記憶|上次|之前|曾經|以前|聊過|說過|提過|講過|對話紀錄|\bremember\b/i.test(normalizeSearch(query));
-}
-
 function excerpt(text, offset, limit) {
   const start = Math.max(0, Math.min(text.length - limit, offset - Math.floor(limit / 3)));
   const end = start + limit;
@@ -39,7 +36,7 @@ function excerpt(text, offset, limit) {
 
 // Keep full pairs. Old questions are quoted as data in a user turn, never
 // replayed as instructions. Do not index sender tags or match by display name.
-function selectConversation({ pairs, query, scope, maxTurns, maxChars, recall, maxHits, semanticHit, searchOnly = false }) {
+function selectConversation({ pairs, query, scope, maxTurns, maxChars, recall, maxHits, semanticHit, searchOnly = false, recallOnly = false }) {
   const recent = [];
   const hits = [];
   const terms = recall ? searchTerms(query) : [];
@@ -74,8 +71,8 @@ function selectConversation({ pairs, query, scope, maxTurns, maxChars, recall, m
     seen.add(body);
   }
   for (const [user, reply] of pairs) {
-    if (recent.length / 2 + hits.length >= maxTurns) break;
-    if (searchOnly || (recall && terms.length > 0) || !user.recent || seen.has(user.content.replace(/^<sender [^\n]*\n/, ""))) continue;
+    if (recallOnly || searchOnly || (recall && terms.length > 0) || recent.length / 2 + hits.length >= maxTurns) break;
+    if (!user.recent || seen.has(user.content.replace(/^<sender [^\n]*\n/, ""))) continue;
     const cost = user.content.length + reply.content.length;
     if (cost > left) continue;
     recent.unshift({ role: "user", content: user.content }, { role: "assistant", content: reply.content });

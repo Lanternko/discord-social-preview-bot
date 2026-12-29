@@ -13,7 +13,7 @@ function publicSource(channel, guild) {
 
 // Slash search allows one explicitly selected text channel, or the invoking
 // channel/thread. Threads are never used as remote sources.
-async function canReadSource(interaction, id) {
+async function openReadSource(interaction, id) {
   const { guild, guildId, user, channelId } = interaction;
   if (!id || !guildId || guild?.id !== guildId) return false;
   try {
@@ -25,16 +25,47 @@ async function canReadSource(interaction, id) {
       guild.members.fetchMe({ force: true }),
     ]);
     if (!member || !bot) return false;
-    for (const m of [member, bot]) {
-      if (!channel.permissionsFor(m)?.has(read)) return false;
+    const readable = async m => {
+      if (!m || !channel.permissionsFor(m)?.has(read)) return false;
       if (channel.type === ChannelType.PrivateThread &&
           !channel.permissionsFor(m).has(Flags.ManageThreads) &&
           !await channel.members.fetch({ member: m.id, force: true })) return false;
-    }
-    return true;
+      return true;
+    };
+    if (!await readable(member) || !await readable(bot)) return false;
+
+    // Reuse the fresh channel and one membership check per source across
+    // the reply reference, Discord window and retained conversation pairs.
+    const checks = new Map([[user.id, true], [bot.id, true]]);
+    const canReadMember = id => {
+      if (!checks.has(id)) {
+        checks.set(id, (async () => {
+          try {
+            return await readable(await guild.members.fetch({ user: id }));
+          } catch {
+            return false;
+          }
+        })());
+      }
+      return checks.get(id);
+    };
+    const stillReadable = async () => {
+      const fresh = await openReadSource(interaction, id);
+      if (!fresh) return false;
+      // Denied rows never entered the prompt. Only a loss of access to
+      // previously readable sources can invalidate the pending answer.
+      const results = await Promise.all([...checks].map(async ([memberId, granted]) =>
+        !await granted || fresh.canReadMember(memberId)));
+      return results.every(Boolean);
+    };
+    return { channel, canReadMember, stillReadable };
   } catch {
     return false;
   }
 }
 
-module.exports = { publicSource, canReadSource };
+async function canReadSource(interaction, id) {
+  return Boolean(await openReadSource(interaction, id));
+}
+
+module.exports = { publicSource, canReadSource, openReadSource };

@@ -1,5 +1,5 @@
 const memoryPrefs = require("../memory-preferences");
-const { canReadSource } = require("../memory-access");
+const { openReadSource } = require("../memory-access");
 const {
   AI_PROVIDER_FORCE,
   AI_LONG_TERM_MEMORY_ENABLED,
@@ -61,9 +61,12 @@ const { isDeepSeekPeak } = require("./peak-hours");
 const { buildUserTurn } = require("./persona");
 const videoContext = require("./video-context");
 const { lookupConversation, recordExchange } = require("./memory");
-const { conversationScope, wantsRecall } = require("./conversation-recall");
+const { conversationScope } = require("./conversation-recall");
+const { wantsRecall } = require("./chat/intent");
+const { createLiveReader, fitLiveContext } = require("./chat/live-context");
 const { t, allVariants } = require("../system-text");
 const {
+  extractEmbedContext,
   fetchGroupContext,
   buildGroupContextBlock,
   buildReplyContextBlock,
@@ -98,7 +101,6 @@ const {
   buildGroupCompareBlock,
 } = require("./group-compare");
 const {
-  detectMemoryRecallIntent,
   pickDetails,
   buildMemoryDetailsBlock,
   topDetailsText,
@@ -901,6 +903,9 @@ async function generateAIReply(message, userText, options = {}) {
     // context — never into the system prompt.
     extraUserContext = "",
     recordMemory: shouldRecord = true,
+    // The caller owns delivery. Generating a string is not a send receipt.
+    onReplyReady = null,
+    intentText = userText,
     includeHistory: useHistory = true,
     includeContext: useContext = true,
     includeEmojiPrompt = true,
@@ -925,16 +930,20 @@ async function generateAIReply(message, userText, options = {}) {
   let minReplyChars = replyFloor;
   const version = memoryPrefs.revision(message.guildId);
   const enabled = memoryPrefs.canUseMessage(message);
-  const recordMemory = enabled && shouldRecord;
+  const requester = {
+    guild: message.guild, guildId: message.guildId, user: message.author, channelId: message.channelId,
+  };
+  const access = enabled && useContext && await openReadSource(requester, message.channelId);
+  const recordMemory = shouldRecord && Boolean(access) && typeof onReplyReady === "function";
   const includeHistory = enabled && useHistory;
-  const includeContext = enabled && useContext;
+  const includeContext = Boolean(access);
   const current = () => version === memoryPrefs.revision(message.guildId);
   const tierConfig = getTierConfig(message.guildId);
 
   // 「別叫我X」 said to 西寶 is recorded before anything is assembled, so the
   // reply to that very message already stops using X.
-  if (AI_LONG_TERM_MEMORY_ENABLED && recordMemory && includeContext) {
-    applyAliasStatements(message.guildId, message.author?.id, message.member?.displayName || message.author?.username, userText, {
+  if (AI_LONG_TERM_MEMORY_ENABLED && recordMemory) {
+    applyAliasStatements(message.guildId, message.author?.id, message.member?.displayName || message.author?.username, intentText, {
       messageId: message.id,
       at: message.createdTimestamp,
     });
@@ -943,7 +952,13 @@ async function generateAIReply(message, userText, options = {}) {
   // Resolved once, used twice: the referenced message supplies both the reply
   // context block (further down) and — when the @ itself carries no attachment
   // —— the image 西寶 is being asked about.
-  const referenced = includeContext ? await fetchReferencedMessage(message) : null;
+  const read = createLiveReader({
+    guildId: message.guildId, channelId: message.channelId, botId: message.client?.user?.id,
+    canReadMember: access?.canReadMember,
+  });
+  const ref = includeContext ? await fetchReferencedMessage(message) : null;
+  const refInfo = ref && await read(ref, { direct: true });
+  const referenced = refInfo ? ref : null;
   // A picture attached to the question itself is what she is being asked about.
   const videoSource = videoQuestion && referenced && collectFromMessage(message).length === 0
     ? await videoContext.findVideoSource(referenced, {
@@ -976,36 +991,66 @@ async function generateAIReply(message, userText, options = {}) {
   const guildChain = metered.chain;
   if (guildChain.length === 0) return null;
   const userTurn = buildUserTurn(message, userText, buildImageNote(images.length));
-  const scope = conversationScope(message, userText);
-  const recalling = includeHistory && includeContext && wantsRecall(userText);
+  const scope = conversationScope(message, intentText);
+  const recalling = includeHistory && includeContext && AI_LONG_TERM_MEMORY_ENABLED && wantsRecall(intentText);
   const personal = scope.kind === "personal";
-  const localContext = personal || scope.kind === "channel";
-  // Use one budget for history, profiles and live background. Never cut a
-  // prompt instruction, a user/assistant pair or the current request in half.
   let remaining = AI_MEMORY_CONTEXT_CHARS;
   const take = (block) => {
     if (!block || block.length > remaining) return "";
     remaining -= block.length;
     return block;
   };
-  // Shared history needs the same read checks as slash search, even if the
-  // member can post to the channel but cannot see earlier messages.
-  const canRead = includeHistory && includeContext && scope.kind !== "guild" &&
-    (personal || await canReadSource({
-      guild: message.guild, guildId: message.guildId, user: message.author, channelId: message.channelId,
-    }, message.channelId));
-  const conversation = canRead
+
+  // Allocate by priority, independently of where each block goes in the
+  // prompt. Bound the quote so it leaves room for the scene around it.
+  let replyBlock = "";
+  if (referenced) {
+    const content = refInfo.kind === "chat" ? refInfo.content
+      : refInfo.kind === "preview" ? extractEmbedContext(referenced) : referenced.content;
+    const render = text => buildReplyContextBlock({
+      content: text,
+      authorName: sanitizeName(referenced.member?.displayName || referenced.author?.globalName || referenced.author?.username),
+      isSelf: referenced.author?.id === message.client?.user?.id,
+    });
+    const limit = Math.min(500, Math.floor(remaining / 2) - render("x").length + 1);
+    if (limit > 0 && content) replyBlock = take(render(trimDescription(content, limit).toWellFormed()));
+  }
+
+  const liveContextEntries = includeContext && tierConfig.groupContextCount
+    ? await fetchGroupContext(access.channel, tierConfig.groupContextCount, message.id, message.client?.user?.id, { read })
+    : [];
+  // Opening the brief window must not start passive learning. Also keep
+  // explicit recalls and tagged groups out of the existing intake path.
+  const learningEntries = tierConfig.learnGroupContext && !recalling && (personal || scope.kind === "channel")
+    ? liveContextEntries.filter(entry => entry.userId && !entry.isSelf)
+    : [];
+  const sceneBudget = Math.min(remaining, Math.max(256, Math.floor(remaining * 0.45)));
+  const scene = fitLiveContext(liveContextEntries, sceneBudget, buildGroupContextBlock);
+  const groupBlock = take(scene.block);
+  const groupContextSize = scene.visible.length;
+  const shown = new Set(scene.visible.map(e => e.messageId).filter(Boolean));
+  if (replyBlock) shown.add(referenced.id);
+  const lookup = {
+    guildId: message.guildId, channelId: message.channelId, userId: message.author?.id,
+    scope, query: intentText, canReadMember: access?.canReadMember,
+    maxTurns: tierConfig.memoryMaxTurns, maxHits: AI_MEMORY_RECALL_LIMIT,
+  };
+  const recent = includeContext && includeHistory
     ? await lookupConversation({
-        guildId: message.guildId, channelId: message.channelId, userId: message.author?.id,
-        scope, query: userText,
-        eventsOnly: scope.kind === "channel" && /共同事件|共同行程/.test(userText),
-        recall: recalling && AI_LONG_TERM_MEMORY_ENABLED,
-        maxTurns: tierConfig.memoryMaxTurns, maxHits: AI_MEMORY_RECALL_LIMIT,
-        maxChars: Math.floor(remaining * 0.55),
+        ...lookup, liveChat: true, recall: false, excludeMessageIds: shown,
+        maxChars: Math.floor(remaining * (recalling ? 0.3 : 0.55)),
       })
-    : { recent: [], block: "", hits: 0, chars: 0 };
+    : { recent: [], chars: 0 };
+  remaining -= recent.chars;
+  const history = recent.recent;
+  const conversation = recalling && scope.kind !== "guild"
+    ? await lookupConversation({
+        ...lookup, recall: true, recallOnly: true,
+        eventsOnly: scope.kind === "channel" && /共同事件|共同行程/.test(intentText),
+        maxChars: Math.floor(remaining * 0.65),
+      })
+    : { block: "", hits: 0, chars: 0 };
   remaining -= conversation.chars;
-  const history = conversation.recent;
   let turns = [...history, { role: "user", content: userTurn }];
 
   // System-prompt assembly is ordered most-stable → most-volatile so the
@@ -1015,7 +1060,7 @@ async function generateAIReply(message, userText, options = {}) {
   //   2. emoji table     (per bot session — memoized, same string every call)
   //   3. familiarity      (per-guild, drifts slowly as talk counts grow)
   //   3b. guild profile, then the speaker's user profile
-  //   4. group context    (per-call, fully volatile — MUST be last)
+  // Live Discord text stays in user-role turns, outside the system prompt.
   let persona = personaOverride || tierConfig.persona;
 
   const emojiMap = buildEmojiMap(
@@ -1032,44 +1077,10 @@ async function generateAIReply(message, userText, options = {}) {
   // identity (not topic), so it goes in for ALL tiers including brief — the
   // ~300 token cost buys 西寶 the ability to greet 摯友 vs 剛認識 differently
   // without us hand-curating any list.
-  const roster = includeContext && !recalling && personal
+  const roster = includeContext
     ? withConfirmedAliases(message.guildId, getFamiliarityRoster(message.guildId))
     : [];
   const rosterBlock = roster.length ? buildFamiliarityBlock(roster) : "";
-
-  persona += take(rosterBlock);
-  let profileBlock = "";
-  if (AI_LONG_TERM_MEMORY_ENABLED && includeContext) {
-    if (scope.kind === "guild" || (!recalling && personal)) {
-      persona += take(buildGuildProfileBlock(getGuildProfile(message.guildId)));
-    }
-    if (personal) {
-      profileBlock = take(buildUserProfileBlock(getUserProfile(message.guildId, message.author?.id)));
-      persona += profileBlock;
-    }
-  }
-
-  // Mode-specific rules are appended last so they can narrow output format
-  // without replacing the stable character persona used by normal text chat.
-  if (personaSuffix) persona += `\n\n${personaSuffix}`;
-
-  // Group + target context are both injected as user-role turns (NOT in the
-  // system prompt) so user-controlled Discord text stays out of the highest-
-  // privilege area and the system-prompt suffix stays cache-stable. We FETCH
-  // group context here but DEFER injecting it until after target resolution,
-  // so the most recent lines can fit the remaining memory budget.
-  let groupContextSize = 0;
-  let groupContextLines = null;
-  let groupBlock = "";
-  if (includeContext && !recalling && localContext && (personal || canRead) && tierConfig.groupContextCount > 0 && message.channel) {
-    const ctx = await fetchGroupContext(
-      message.channel,
-      tierConfig.groupContextCount,
-      message.id,
-      message.client?.user?.id,
-    );
-    groupContextLines = ctx;
-  }
 
   // Target-aware imitation/mention context: when the request is about a
   // specific person (first-person 我 / @mention / named), surface THAT person's
@@ -1085,15 +1096,15 @@ async function generateAIReply(message, userText, options = {}) {
   let compareCtxSize = 0;
   let detailBlock = "";
   let detailCtxSize = 0;
-  if (includeContext && message.channel && (personal || (scope.kind === "group" && !recalling))) {
-    imitationActive = detectImitationIntent(userText);
+  if (includeContext) {
+    imitationActive = detectImitationIntent(intentText);
     const knownProfiles = AI_LONG_TERM_MEMORY_ENABLED && imitationActive
       ? listUserProfiles(message.guildId)
       : [];
-    const targets = recalling ? [] : resolveTargets(
+    const targets = resolveTargets(
       message,
-      userText,
-      groupContextLines,
+      intentText,
+      liveContextEntries,
       knownProfiles,
       imitationActive,
     );
@@ -1101,8 +1112,9 @@ async function generateAIReply(message, userText, options = {}) {
       const samplesByUser = {};
       if (imitationActive) {
         for (const t of targets) {
+          if (!await access.canReadMember(t.userId)) continue;
           samplesByUser[t.userId] = await fetchUserSamples(
-            message.channel,
+            access.channel,
             t.userId,
             message.id,
             message.client?.user?.id,
@@ -1128,7 +1140,7 @@ async function generateAIReply(message, userText, options = {}) {
     if (AI_LONG_TERM_MEMORY_ENABLED && personal && !recalling && !imitationActive && detectGroupCompareIntent(userText)) {
       const people = selectCompareCandidates({
         roster,
-        groupEntries: groupContextLines,
+        groupEntries: liveContextEntries,
         profileTextFor: (userId) => {
           const entry = getUserProfile(message.guildId, userId);
           const outline = profileTextOf(entry);
@@ -1144,8 +1156,7 @@ async function generateAIReply(message, userText, options = {}) {
     // Second memory tier: details from the speaker's (and any target's)
     // detail pool that this message touches — or all of them when the
     // message asks for an overview. See memory-details.js.
-    if (AI_LONG_TERM_MEMORY_ENABLED && !imitationActive && personal) {
-      const recall = detectMemoryRecallIntent(userText);
+    if (AI_LONG_TERM_MEMORY_ENABLED && !imitationActive && (personal || scope.kind === "group")) {
       const authorId = message.author?.id;
       const people = [];
       const seen = new Set();
@@ -1156,8 +1167,8 @@ async function generateAIReply(message, userText, options = {}) {
         if (!entry) return;
         // On a recall question about someone else, the speaker's own pool
         // stays relevance-only.
-        const full = recall && (!self || targets.every((t) => t.userId === authorId));
-        const details = pickDetails(entry, userText, { recall: full, outlineText: profileTextOf(entry) });
+        const full = recalling && (!self || targets.every((t) => t.userId === authorId));
+        const details = pickDetails(entry, intentText, { recall: full, outlineText: profileTextOf(entry) });
         people.push({ name: name || entry.name, details, recall: full, self });
       };
       for (const t of targets) add(t.userId, t.displayName, t.userId === authorId);
@@ -1168,35 +1179,19 @@ async function generateAIReply(message, userText, options = {}) {
   }
 
   targetBlock = take(targetBlock);
+  const profileBlock = AI_LONG_TERM_MEMORY_ENABLED && includeContext
+    ? take(buildUserProfileBlock(getUserProfile(message.guildId, message.author?.id))) : "";
+  persona += take(rosterBlock);
+  if (AI_LONG_TERM_MEMORY_ENABLED && includeContext) {
+    persona += take(buildGuildProfileBlock(getGuildProfile(message.guildId)));
+  }
+  persona += profileBlock;
+  if (personaSuffix) persona += `\n\n${personaSuffix}`;
   compareBlock = take(compareBlock);
   detailBlock = take(detailBlock);
   if (!detailBlock) detailCtxSize = 0;
   if (!targetBlock) targetCtxSize = 0;
   if (!compareBlock) compareCtxSize = 0;
-  if (groupContextLines) {
-    const visible = groupContextLines.slice();
-    while (visible.length && !(groupBlock = take(buildGroupContextBlock(visible)))) visible.shift();
-    groupContextSize = visible.length;
-  }
-
-  // Reply context (the reference itself was resolved at the top of the call).
-  let replyBlock = "";
-  if (referenced) {
-    const refContent = (referenced.content || "").trim();
-    if (refContent) {
-      const isSelf = referenced.author?.id === message.client?.user?.id;
-      const authorName = sanitizeName(
-        referenced.member?.displayName ||
-          referenced.author?.globalName ||
-          referenced.author?.username,
-      );
-      replyBlock = buildReplyContextBlock({
-        content: trimDescription(refContent, 500),
-        authorName,
-        isSelf,
-      });
-    }
-  }
 
   // The reply chain leads back to one of her scheduled posts → put what that
   // post was written from in front of her, so she argues from the originals
@@ -1221,7 +1216,7 @@ async function generateAIReply(message, userText, options = {}) {
   }
   // Skill material sits in front of the group context: it is background the
   // story draws on, while the group context is the immediate scene.
-  const material = enabled ? take(extraUserContext) : "";
+  const material = includeContext ? take(extraUserContext) : "";
   if (material) {
     turns = [{ role: "user", content: material }, ...turns];
   }
@@ -1256,6 +1251,8 @@ async function generateAIReply(message, userText, options = {}) {
     Math.max(tierConfig.maxTokens, minTokens),
     { screen: screenPersonaReply },
   );
+  // Membership or permissions may have changed during generation.
+  if (result && access && !await access.stillReadable()) return null;
   if (!current()) return null;
   if (result) {
     // Before the cap and before memory, so the next turn never sees (and
@@ -1274,56 +1271,33 @@ async function generateAIReply(message, userText, options = {}) {
       replyText,
       Math.max(maxReplyChars || tierConfig.maxReplyChars, minReplyChars),
     );
-    // Record the UNRESOLVED text (`:name:` form) into memory. If we stored the
-    // resolved `<:name:id>` syntax, the model would see its own raw IDs next
-    // turn and imitate them — mangling the id/colons and producing broken emoji.
-    const displayName =
-      message.member?.displayName ||
-      message.author?.globalName ||
-      message.author?.username;
     if (recordMemory) {
-      recordExchange(message.channelId, message.guildId, tierConfig.memoryMaxTurns,
-        { content: userTurn, scope, userId: message.author?.id, displayName },
-        { content: capped, userId: message.client?.user?.id, displayName: message.client?.user?.username || "西寶" },
-      );
+      let committed = false;
+      onReplyReady((sentText, messageId) => {
+        if (committed || !current() || !memoryPrefs.canUseMessage(message)) return;
+        const answer = sentText.replace(GUILD_KEY_REJECTED_NOTICE, "")
+          .replace(/<a?:(\w+):\d+>/g, ":$1:").trim();
+        if (!answer || isQuotaReply(answer)) return;
+        committed = true;
+        const displayName = message.member?.displayName || message.author?.globalName || message.author?.username;
+        const sourceIds = new Set(refInfo?.sourceIds);
+        const repliedUser = message.mentions?.repliedUser;
+        if (repliedUser?.id && !repliedUser.bot) sourceIds.add(repliedUser.id);
+        sourceIds.delete(message.author?.id);
+        sourceIds.delete(message.client?.user?.id);
+        recordExchange(message.channelId, message.guildId, tierConfig.memoryMaxTurns,
+          { content: userTurn, scope, userId: message.author?.id, displayName, sourceIds: [...sourceIds], createdTimestamp: message.createdTimestamp },
+          { content: answer, messageId, userId: message.client?.user?.id, displayName: message.client?.user?.username || "西寶" },
+        );
+        if (AI_LONG_TERM_MEMORY_ENABLED) {
+          learnFromReply(message, displayName, userText, answer, personal, learningEntries);
+        }
+      });
     }
     const isPremium = isGuildKeyUsable(message.guildId) || DEEPSEEK_PREMIUM_GUILD_IDS.includes(message.guildId);
     console.log(
       `[ai] used ${result.provider.label} tier=${tierConfig.tier} premium=${isPremium} len=${result.text.length} history_before=${history.length} scope=${scope.kind} recall_hits=${conversation.hits} memory_chars=${AI_MEMORY_CONTEXT_CHARS - remaining} group_ctx=${groupContextSize} target_ctx=${targetCtxSize} compare_ctx=${compareCtxSize} details=${detailCtxSize} reply_ctx=${replyBlock ? 1 : 0} provenance=${provenanceBlock ? 1 : 0} images=${images.length} video=${video ? 1 : 0} roster=${roster.length} profile=${profileBlock ? 1 : 0} extra_ctx=${material.length}`,
     );
-
-    if (AI_LONG_TERM_MEMORY_ENABLED && recordMemory) {
-      const guildId = message.guildId;
-      const userId = message.author?.id;
-      const runChain = runMemoryChain;
-      if (guildId && userId && personal) {
-        appendPendingInteraction(guildId, userId, displayName, userText, capped, {
-          messageId: message.id,
-          source: "direct",
-          at: message.createdTimestamp,
-        });
-        maybeExtractObservations(guildId, userId, displayName, runChain).catch(() => {});
-      }
-      if (guildId && groupContextLines && groupContextLines.length > 0) {
-        const guildName = message.guild?.name;
-        appendPendingContext(guildId, guildName, groupContextLines);
-        maybeGuildExtract(guildId, guildName, runChain).catch(() => {});
-
-        recordAliasContext(guildId, groupContextLines, message.channelId);
-        maybeExtractAliases(guildId, message.channelId, runMemoryChain).catch(() => {});
-
-        const personalContextLines = getPersonalMemoryContextEntries(groupContextLines);
-        for (const entry of personalContextLines) {
-          if (entry.userId) {
-            appendPendingInteraction(
-              guildId, entry.userId, entry.displayName,
-              entry.line, "",
-              { messageId: entry.messageId, source: "passive", at: entry.at },
-            );
-          }
-        }
-      }
-    }
 
     // Told once, in the channel that hit it, right after the reply the demoted
     // tier produced — not recorded into memory, it is ops, not conversation.
@@ -1344,6 +1318,38 @@ async function generateAIReply(message, userText, options = {}) {
     `[ai] chain exhausted (${guildChain.length} providers tried), falling back to hardcoded reply`,
   );
   return null;
+}
+
+function learnFromReply(message, displayName, userText, answer, personal, learningEntries) {
+  const guildId = message.guildId;
+  const userId = message.author?.id;
+  if (guildId && userId && personal) {
+    appendPendingInteraction(guildId, userId, displayName, userText, answer, {
+      messageId: message.id,
+      source: "direct",
+      at: message.createdTimestamp,
+    });
+    maybeExtractObservations(guildId, userId, displayName, runMemoryChain).catch(() => {});
+  }
+  if (guildId && learningEntries.length > 0) {
+    const guildName = message.guild?.name;
+    appendPendingContext(guildId, guildName, learningEntries);
+    maybeGuildExtract(guildId, guildName, runMemoryChain).catch(() => {});
+
+    recordAliasContext(guildId, learningEntries, message.channelId);
+    maybeExtractAliases(guildId, message.channelId, runMemoryChain).catch(() => {});
+
+    const personalContextLines = getPersonalMemoryContextEntries(learningEntries);
+    for (const entry of personalContextLines) {
+      if (entry.userId) {
+        appendPendingInteraction(
+          guildId, entry.userId, entry.displayName,
+          entry.line, "",
+          { messageId: entry.messageId, source: "passive", at: entry.at },
+        );
+      }
+    }
+  }
 }
 
 // Both alias feeds (this reply path and index.js's passive one) share it.

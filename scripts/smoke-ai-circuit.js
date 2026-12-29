@@ -508,7 +508,8 @@ async function main() {
         stickers: emptyColl,
         attachments: emptyColl,
         reactions: { cache: emptyColl },
-        embeds: [{ author: { name: "外部作者" }, description: "外部貼文內容" }],
+        mentions: { repliedUser: { id: "human" } },
+        embeds: [{ url: "https://example.com/post", author: { name: "外部作者" }, description: "外部貼文內容" }],
       },
       {
         content: "人類訊息",
