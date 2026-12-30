@@ -1800,23 +1800,17 @@ it("TIERS entries carry required fields", () => {
       "maxTokens",
       "sentenceMin",
       "sentenceMax",
-      "aMin",
-      "aMax",
-      "aPlusMin",
-      "aPlusMax",
-      "bMin",
-      "bMax",
-      "eMax",
     ]) {
       assert.equal(typeof t[field], "number", `${key}.${field} not a number`);
     }
     assert.equal(typeof t.vision, "boolean");
   }
 });
-it("detailed tier expands A+ beyond brief", () => {
-  assert.ok(TIERS.detailed.aPlusMax > TIERS.brief.aPlusMax);
-  assert.ok(TIERS.detailed.aMax > TIERS.brief.aMax);
-  assert.ok(TIERS.detailed.eMax > TIERS.brief.eMax);
+it("tier metadata only exposes current sentence limits", () => {
+  assert.ok(TIERS.detailed.sentenceMax > TIERS.brief.sentenceMax);
+  assert.equal(Object.hasOwn(TIERS.brief, "aPlusMax"), false);
+  assert.equal(buildPersonaFromTemplate("{A_MIN}~{A_MAX} {E_MAX}", TIERS.brief), "2~3 4");
+  assert.equal(buildPersonaFromTemplate("{B_MIN}~{B_MAX} {E_MAX}", TIERS.standard), "2~3 8");
 });
 it("brief sees eight messages without learning from the live window", () => {
   assert.equal(TIERS.brief.groupContextCount, 8);

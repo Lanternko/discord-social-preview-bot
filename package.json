@@ -7,7 +7,7 @@
   "type": "commonjs",
   "scripts": {
     "start": "node src/index.js",
-    "test": "npm run test:pure && npm run test:routing && npm run test:circuit && npm run test:voice && npm run test:skills && npm run test:translation && npm run test:memory && npm run test:repost && npm run test:video && npm run test:browser && npm run test:persona && npm run test:sqlite",
+    "test": "npm run test:pure && npm run test:routing && npm run test:circuit && npm run test:voice && npm run test:skills && npm run test:translation && npm run test:memory && npm run test:repost && npm run test:video && npm run test:browser && npm run test:persona && npm run test:sqlite && npm run eval:recall",
     "test:sqlite": "node scripts/smoke-sqlite.js",
     "test:browser": "node scripts/smoke-browser-pool.js",
     "test:persona": "node scripts/eval-persona.js",
@@ -20,15 +20,14 @@
     "test:circuit": "node scripts/smoke-ai-circuit.js",
     "test:voice": "node scripts/smoke-voice.js",
     "test:skills": "node scripts/smoke-skills.js",
-    "memory:setup": "node scripts/setup-memory-model.js",
     "test:memory": "node scripts/smoke-memory.js && node scripts/smoke-live-chat.js",
-    "test:repost": "node scripts/smoke-repost.js"
+    "test:repost": "node scripts/smoke-repost.js",
+    "eval:recall": "node scripts/eval-recall.js"
   },
   "engines": {
     "node": ">=24"
   },
   "dependencies": {
-    "@huggingface/transformers": "3.8.1",
     "discord.js": "^14.27.0",
     "dotenv": "^16.4.5",
     "node-cron": "^4.2.1",
@@ -42,8 +41,5 @@
     "discord.js": {
       "undici": "6.29.0"
     }
-  },
-  "allowScripts": {
-    "onnxruntime-node": false
   }
 }

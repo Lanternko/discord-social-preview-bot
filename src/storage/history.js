@@ -35,7 +35,7 @@ function insertTurns(guildId, channelId, turns, { append = false } = {}) {
     const body = JSON.stringify(first);
     const at = first.at ?? 0;
     if (first.role === "event") {
-      statement("INSERT INTO channel_events VALUES (?,?,?,?,?,?)")
+      statement("INSERT INTO channel_events(guild_id,channel_id,seq,user_id,at,body) VALUES (?,?,?,?,?,?)")
         .run(guildId, channelId, ++seq, first.userId ?? null, at, body);
       continue;
     }
@@ -67,11 +67,14 @@ function appendTurns(guildId, channelId, turns) {
   });
 }
 
-function readPairs(guildId, channelId) {
-  return statement(`SELECT seq,body,answer FROM exchanges WHERE guild_id IS ? AND channel_id=?
-    UNION ALL SELECT seq,body,NULL FROM channel_events WHERE guild_id IS ? AND channel_id=?
-    ORDER BY seq`).all(guildId, channelId, guildId, channelId).map(row =>
-    [JSON.parse(row.body), row.answer ? JSON.parse(row.answer) : null]);
+function readPairs(guildId, channelId, { withIds = false } = {}) {
+  return statement(`SELECT seq,body,answer,id FROM exchanges WHERE guild_id IS ? AND channel_id=?
+    UNION ALL SELECT seq,body,NULL,-id FROM channel_events WHERE guild_id IS ? AND channel_id=?
+    ORDER BY seq`).all(guildId, channelId, guildId, channelId).map(row => {
+    const pair = [JSON.parse(row.body), row.answer ? JSON.parse(row.answer) : null];
+    if (withIds) pair.push(row.id);
+    return pair;
+  });
 }
 
 module.exports = { MAX_TURNS, appendTurns, insertTurns, readPairs, participants };

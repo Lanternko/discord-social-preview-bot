@@ -573,6 +573,7 @@ module.exports = {
   ),
   AI_MEMORY_TTL_MS: parsePositiveIntEnv("AI_MEMORY_TTL_MS", 30 * 60 * 1000),
   AI_MEMORY_CONTEXT_CHARS: parsePositiveIntEnv("AI_MEMORY_CONTEXT_CHARS", 6000),
+  AI_MEMORY_QUERY_REWRITE: (process.env.AI_MEMORY_QUERY_REWRITE || "true").toLowerCase() === "true",
   AI_MEMORY_RECALL_LIMIT: parsePositiveIntEnv("AI_MEMORY_RECALL_LIMIT", 3),
   // Privacy retention (docs/privacy-policy.md states these numbers — change
   // the policy text with them).

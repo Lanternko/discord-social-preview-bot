@@ -88,7 +88,7 @@ Speech for `/voice` is generated on the developer's own server and is not sent t
 ### 6. Your choices
 
 - **Stop remembering:** `/memory off` deletes your stored personal memory, your shared events and history as below and stops new collection for memory and repost records in this server. `/memory on` resumes from now. `/memory status` shows the setting. Immediate responses still process the current request. This does not remove Discord messages, other people's accounts of events or previously shared server summaries.
-- **Shared events and private search:** `/memory event` saves a note that other readers of this channel or thread can recall. `/memory search` returns your own personal exchanges or shared events only to you. Both you and the bot must be able to read the source and its history. Semantic matching runs locally without training or storing vectors.
+- **Shared events and private search:** `/memory event` saves a note that other readers of this channel or thread can recall. `/memory search` returns your own personal exchanges or shared events only to you. Both you and the bot must be able to read the source and its history. Private search runs entirely on the bot host. For explicit recall requests in chat with weak local results, the bot may ask DeepSeek to rephrase the current search terms. This separate request excludes prior messages and search results.
 - **See what is stored about you:** `/memory show`. For the server: `/memory guild`.
 - **Delete what is stored about you:** `/memory forget-me`. For the server you run it in, this immediately removes your member memory (notes and nicknames), your conversation log entries together with the bot's replies to them, your activity count, your repost records, your lines in excerpts waiting to be summarised, and your user ID where it was recorded as evidence for another member's nickname. It does not delete messages in Discord itself, and it is not an opt-out: if memory is enabled, the bot starts counting and remembering again when you talk.
 - **Server administrators** can do the same for another member with `/memory forget-user`.
@@ -195,7 +195,7 @@ This policy may be updated when the bot's features change. The date at the top s
 ### 6. 你的選擇
 
 - **持續停用**：`/memory off` 執行下方個人刪除流程，也刪除你建立的事件，停止在此伺服器為記憶功能與重複貼文紀錄收集你的資料。`/memory on` 從現在重新開始，`/memory status` 查看設定。即時回覆仍需處理當次請求。已發布的 Discord 訊息、其他人的敘述和既有群組摘要不會因此消失。
-- **共同事件與私密搜尋**：`/memory event` 留下本頻道或討論串讀者可回想的共用紀錄。`/memory search` 只向本人顯示個人問答或共同事件，你與西寶都要能查看來源並讀取歷史。語意比對在本機執行，不訓練模型，不保存向量。
+- **共同事件與私密搜尋**：`/memory event` 留下本頻道或討論串讀者可回想的共用紀錄。`/memory search` 只向本人顯示個人問答或共同事件，你與西寶都要能查看來源並讀取歷史。私密搜尋全程在本機執行。一般聊天明確要求回想、查詢結果不足時，可能另將本次查詢詞交由 DeepSeek 改寫。改寫請求不含舊訊息或檢索結果。
 - **查看西寶記得你什麼**：`/memory show`；查看對這個群的記憶：`/memory guild`。
 - **刪除西寶存的關於你的資料**：`/memory forget-me`。在你執行指令的那個伺服器，會立即移除你的成員記憶（紀錄與暱稱）、你的對話紀錄與西寶對那些訊息的回覆、你的活躍度統計、你的重複貼文紀錄、等待整理的片段中你說的話，以及你被記為其他成員暱稱佐證的使用者 ID。這不會刪除 Discord 上的訊息，也不是「退出」：若記憶開啟，之後你發言時西寶會重新開始統計與記憶。
 - **伺服器管理員**可用 `/memory forget-user` 對其他成員做同樣的事。

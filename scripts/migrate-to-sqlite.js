@@ -5,6 +5,7 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { parseArgs, isDeepStrictEqual } = require("node:util");
 const { DATA_DIR, LEGACY_FILES, getDatabase, statement, withTransaction, closeDatabase } = require("../src/storage/database");
+const { hasSearch } = require("../src/storage/search");
 const { insertTurns, readPairs, participants, MAX_TURNS } = require("../src/storage/history");
 const { readUser, writeUser, insertPending, readGuild, writeGuild, insertContext } = require("../src/storage/profiles");
 const { insertProvenance, readProvenance } = require("../src/storage/provenance");
@@ -183,6 +184,14 @@ function verify(data) {
     OR at IS NOT coalesce(json_extract(body,'$.at'),0)`).get().n, 0, "event authors / retention");
   check(statement("SELECT count(*) n FROM memory_preferences WHERE since=0").get().n, disabled, "disabled members");
   check(statement("SELECT count(*) n FROM exchanges WHERE answer IS NOT NULL").get().n, pairs, "paired replies");
+  if (hasSearch(getDatabase())) {
+    check(statement("SELECT count(*) n FROM search_fts").get().n,
+      expected.exchanges + expected.channel_events, "search index count");
+    for (const [table, rowid, answer] of [["exchanges", "id", "answer"], ["channel_events", "-id", "NULL"]]) {
+      check(statement(`SELECT count(*) n FROM ${table} LEFT JOIN search_fts ON search_fts.rowid=${rowid}
+        WHERE terms IS NOT search_terms(body,${answer})`).get().n, 0, "search index contents");
+    }
+  }
   check(statement("PRAGMA foreign_key_check").all(), [], "foreign keys");
   check(statement("PRAGMA integrity_check").get().integrity_check, "ok", "database integrity");
   return { ...expected, disabled, pairs };

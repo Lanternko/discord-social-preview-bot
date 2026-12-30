@@ -134,7 +134,7 @@
 | `RECAP_GEMINI_TIMEOUT_MS` | `45000` | Daily-recap-only Gemini fallback timeout. The recap chain excludes Groq/Llama |
 | `AI_PERSONA` | built-in 西寶 persona | System instruction template — override to reshape personality. Placeholders `{SENTENCE_MIN}` / `{SENTENCE_MAX}` are replaced per AI plan |
 | `XIBAO_DB_PATH` | `data/xibao.sqlite` | SQLite 檔案路徑，可指定絕對路徑。測試可用 `:memory:`，關閉連線即清空 |
-| `AI_SEMANTIC_SEARCH` | `true` | 已執行 `npm run memory:setup` 時使用本機多語模型，設為 false 僅用文字搜尋 |
+| `AI_MEMORY_QUERY_REWRITE` | `true` | 一般聊天明確回想且本機無命中或低信心時，允許用主機的 DeepSeek Flash 關閉思考改寫本次查詢詞一次。設為 false 可停用，私密搜尋始終只在本機執行 |
 | `AI_MEMORY_CONTEXT_CHARS` | `6000` | 直接引文、群聊、短期問答、歷史命中、人物與摘要共用的 UTF-16 字元上限。分配順序見[記憶](memory.md#即時群聊與送出)。 |
 | `AI_MEMORY_RECALL_LIMIT` | `3` | 單次最多引用幾組舊問答，仍受方案輪數與字元上限約束 |
 | `AI_MEMORY_TTL_MS` | `1800000` | Inactivity before channel memory is evicted (30 min) |

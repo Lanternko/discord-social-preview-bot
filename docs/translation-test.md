@@ -4,7 +4,7 @@
 
 ## 實際 API 比較
 
-第二輪每個可用模型各跑六筆**合成**貼文：日文活動公告、日文維護公告、英文否定句、韓文期限、日文抽卡用語、含指令文字的英文貼文。所有模型使用同一份 prompt，網址、帳號和 hashtag 用占位符保護並還原。未啟用搜尋、工具或聊天記憶。第一輪另跑三個可用模型各六筆，定位問題後修改 prompt 與 token 保護；完整第二輪結果保存於 `docs/translation-eval-2026-10-03.json`。
+第二輪每個可用模型各跑六筆**合成**貼文：日文活動公告、日文維護公告、英文否定句、韓文期限、日文抽卡用語、含指令文字的英文貼文。所有模型使用同一份 prompt，網址、帳號和 hashtag 用占位符保護並還原。未啟用搜尋、工具或聊天記憶。第一輪另跑三個可用模型各六筆，定位問題後修改 prompt 與 token 保護；完整第二輪結果保存於 [translation-eval-2026-10-03.json](archive/translation-evals/translation-eval-2026-10-03.json)。
 
 | 模型 | 平均延遲 | 每萬次估算成本 | 結果 |
 | --- | --- | --- | --- |
@@ -97,7 +97,7 @@ Luna 本次共輸入 1,334 token、輸出 343 token，標準價估算總費用 U
 
 六筆皆未見重大漏翻、否定反轉或新增退款條件。有限樣本不能證明整體品質優於 DeepSeek；本批顯示兩者皆可用，Luna 稍便宜，DeepSeek 前次觀測較快。此輪未更改 bot 預設模型。
 
-[GPT-6 Luna 官方文件](https://developers.openai.com/api/docs/models/gpt-6-luna)：標準每百萬 token 輸入 US$0.10、cached input US$0.01、cache write US$0.125、輸出 US$0.50。未使用 Batch／Flex／Fast mode。原始結果保存於 `docs/translation-eval-gpt6luna-2026-10-04.json`。
+[GPT-6 Luna 官方文件](https://developers.openai.com/api/docs/models/gpt-6-luna)：標準每百萬 token 輸入 US$0.10、cached input US$0.01、cache write US$0.125、輸出 US$0.50。未使用 Batch／Flex／Fast mode。原始結果保存於 [translation-eval-gpt6luna-2026-10-04.json](archive/translation-evals/translation-eval-gpt6luna-2026-10-04.json)。
 
 單獨重跑：
 
@@ -140,7 +140,7 @@ HY-MT2 Lite：
 
 ### 保存與設定
 
-原始譯文、token usage 與 Gateway 回傳費用：`docs/translation-eval-gateway-2026-10-04.json`。`npm test` 全套回歸通過，新增 smoke 驗證 Gateway 使用獨立 key、固定端點、Qwen 關閉推理與 HY 不送不支援的推理參數。沒有啟用或部署 bot，也沒有改預設模型。
+原始譯文、token usage 與 Gateway 回傳費用：[translation-eval-gateway-2026-10-04.json](archive/translation-evals/translation-eval-gateway-2026-10-04.json)。`npm test` 全套回歸通過，新增 smoke 驗證 Gateway 使用獨立 key、固定端點、Qwen 關閉推理與 HY 不送不支援的推理參數。沒有啟用或部署 bot，也沒有改預設模型。
 
 如之後選擇 Qwen，測試版已支援：
 
@@ -210,18 +210,18 @@ TRANSLATION_EVAL_MODELS=tencent/hy-mt2-lite,alibaba/qwen3.7-flash TRANSLATION_EV
 
 ### 保存、驗證與下一步
 
-- 真實正文、原文連結及預先標籤：`docs/translation-real-tweets-2026-10-04.json`。
-- 45篇API原始譯文及usage：`docs/translation-eval-real-qwen-2026-10-04.json`。
-- 每篇語意評審註記：`docs/translation-real-review-2026-10-04.json`。
-- 修正handle後五篇重測：`docs/translation-eval-real-qwen-recheck-2026-10-04.json`。
-- 離線篩選結果：`docs/translation-filter-eval-2026-10-04.json`；執行 `npm run eval:translation-filter` 可重跑，沒有API費用。
+- 真實正文、原文連結及預先標籤：[translation-real-tweets-2026-10-04.json](archive/translation-evals/translation-real-tweets-2026-10-04.json)。
+- 45篇API原始譯文及usage：[translation-eval-real-qwen-2026-10-04.json](archive/translation-evals/translation-eval-real-qwen-2026-10-04.json)。
+- 每篇語意評審註記：[translation-real-review-2026-10-04.json](archive/translation-evals/translation-real-review-2026-10-04.json)。
+- 修正handle後五篇重測：[translation-eval-real-qwen-recheck-2026-10-04.json](archive/translation-evals/translation-eval-real-qwen-recheck-2026-10-04.json)。
+- 離線篩選結果：[translation-filter-eval-2026-10-04.json](archive/translation-evals/translation-filter-eval-2026-10-04.json)；執行 `npm run eval:translation-filter` 可重跑，沒有API費用。
 
 `npm test` 全套通過，涵蓋私密卡片隔離及新增篩選／handle回歸。沒有部署、啟用翻譯或更改預設模型。Qwen 若要繼續評估，先保留不確定專名原文、補遊戲術語詞表，再以固定真實資料重新評估未翻譯／增添內容；也應讓其他候選模型跑同一批資料，不能直接推論 Luna 或 DeepSeek 已在這批過關。
 
 重跑45篇真實文（會產生少量API費用；新結果寫入 `data/translation-eval.json`，不覆蓋已保存報告）：
 
 ```sh
-TRANSLATION_EVAL_CASES_FILE=docs/translation-real-tweets-2026-10-04.json TRANSLATION_EVAL_MODELS=alibaba/qwen3.7-flash TRANSLATION_EVAL_ENV_FILE=/path/to/local/.env npm run eval:translation
+TRANSLATION_EVAL_CASES_FILE=docs/archive/translation-evals/translation-real-tweets-2026-10-04.json TRANSLATION_EVAL_MODELS=alibaba/qwen3.7-flash TRANSLATION_EVAL_ENV_FILE=/path/to/local/.env npm run eval:translation
 ```
 
 ## 2026-10-04：同45篇真實文，GPT-6 Luna 對照
@@ -263,17 +263,17 @@ Luna沒有重現這八個重大問題。此表只比較這八個案例，不表�
 
 保存檔案：
 
-- 45篇首輪原始譯文及usage：`docs/translation-eval-real-luna-2026-10-04.json`。
-- 每篇註記與四篇重測解讀：`docs/translation-real-review-luna-2026-10-04.json`。
-- 四篇重測API結果：`docs/translation-eval-real-luna-recheck-2026-10-04.json`。
-- 同資料成本與原Qwen重大案例對照：`docs/translation-real-model-comparison-2026-10-04.json`。
+- 45篇首輪原始譯文及usage：[translation-eval-real-luna-2026-10-04.json](archive/translation-evals/translation-eval-real-luna-2026-10-04.json)。
+- 每篇註記與四篇重測解讀：[translation-real-review-luna-2026-10-04.json](archive/translation-evals/translation-real-review-luna-2026-10-04.json)。
+- 四篇重測API結果：[translation-eval-real-luna-recheck-2026-10-04.json](archive/translation-evals/translation-eval-real-luna-recheck-2026-10-04.json)。
+- 同資料成本與原Qwen重大案例對照：[translation-real-model-comparison-2026-10-04.json](archive/translation-evals/translation-real-model-comparison-2026-10-04.json)。
 
 本輪僅新增評測結果與文件，未改執行程式；核對兩輪45篇來源ID／URL一致，Luna保存原文快照與未修改的語料一致、45筆API均成功、各保存JSON可讀取。`text`欄位是譯文，Luna另存`originalText`與語料SHA-256，避免把譯文誤認成原文。上一輪已通過全套`npm test`，此輪未重複跑與文件無關的回歸套件。
 
 重跑同一批（會產生少量API費用）：
 
 ```sh
-TRANSLATION_EVAL_CASES_FILE=docs/translation-real-tweets-2026-10-04.json TRANSLATION_EVAL_MODELS=gpt-6-luna TRANSLATION_EVAL_ENV_FILE=/path/to/local/.env npm run eval:translation
+TRANSLATION_EVAL_CASES_FILE=docs/archive/translation-evals/translation-real-tweets-2026-10-04.json TRANSLATION_EVAL_MODELS=gpt-6-luna TRANSLATION_EVAL_ENV_FILE=/path/to/local/.env npm run eval:translation
 ```
 
 ## 2026-10-04：專名策略、DeepSeek補測與公會配額路由（初版歷史，額度已由末節更新）
@@ -334,10 +334,10 @@ Kei／Hikari無法從該快照核對，列為原名保留；ナコトコイン�
 
 評測來源相同，新增報告保留`originalText`與語料SHA-256，對照用`text`為譯文；評審仍由Codex主代理對照原文，不是獨立雙語人工認證。
 
-- 舊策略DeepSeek45篇：`docs/translation-eval-real-deepseek-2026-10-04.json`與`docs/translation-real-review-deepseek-2026-10-04.json`。
-- 新策略三模型各45篇：`docs/translation-eval-strategy-v2-2026-10-04.json`。
-- 最後新增專名保護後，各9篇：`docs/translation-eval-strategy-v3-targeted-2026-10-04.json`。
-- 最終Qwen實際重試：`docs/translation-eval-qwen-runtime-retry-2026-10-04.json`。
+- 舊策略DeepSeek45篇：[translation-eval-real-deepseek-2026-10-04.json](archive/translation-evals/translation-eval-real-deepseek-2026-10-04.json)與[translation-real-review-deepseek-2026-10-04.json](archive/translation-evals/translation-real-review-deepseek-2026-10-04.json)。
+- 新策略三模型各45篇：[translation-eval-strategy-v2-2026-10-04.json](archive/translation-evals/translation-eval-strategy-v2-2026-10-04.json)。
+- 最後新增專名保護後，各9篇：[translation-eval-strategy-v3-targeted-2026-10-04.json](archive/translation-evals/translation-eval-strategy-v3-targeted-2026-10-04.json)。
+- 最終Qwen實際重試：[translation-eval-qwen-runtime-retry-2026-10-04.json](archive/translation-evals/translation-eval-qwen-runtime-retry-2026-10-04.json)。
 - 名稱資料：`src/ai/translation-glossary.json`；路由：`src/ai/translation-policy.js`；啟用範例：`.env.example`。
 
 

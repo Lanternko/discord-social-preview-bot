@@ -1,5 +1,6 @@
 const memoryPrefs = require("../memory-preferences");
-const { semanticScores } = require("./semantic-search");
+const { rankPairs, expandQuery } = require("./memory/retrieval");
+const { wantsRecall } = require("./chat/intent");
 const { searchTerms } = require("./memory-search");
 const { inScope, selectConversation } = require("./conversation-recall");
 const { statement, withTransaction, afterCommit } = require("../storage/database");
@@ -114,22 +115,24 @@ function sentReplies(guildId, channelId) {
 // On ordinary turns use only the live window. Explicit recall can also search
 // retained pairs after restart. The log is already capped and erased in place.
 function scopedPairs({ guildId, channelId, userId, scope, recall, eventsOnly, liveChat, excludeMessageIds, now = Date.now() }) {
+  if (recall && (!guildId || !channelId || scope.kind === "guild")) return [];
   if (!userId || !memoryPrefs.allowed(guildId, userId)) return [];
   cleanupAIConversationHistory();
   const live = aiConversationHistory.get(channelId)?.turns || [];
-  const durable = recall && guildId && scope.kind !== "guild";
-  const turns = durable ? readPairs(guildId, channelId) : live;
+  const durable = recall;
+  const turns = durable ? readPairs(guildId, channelId, { withIds: true }) : live;
   const pairs = [];
   for (let i = turns.length - 1; i >= 0; i--) {
-    const [user, reply] = durable ? turns[i] : [turns[i], turns[i + 1]];
+    const [user, reply, id] = durable ? turns[i] : [turns[i], turns[i + 1]];
     if (user.role === "assistant" || exchangeSources(user).some(id => !memoryPrefs.allowed(guildId, id, user.at))) continue;
     if (!durable && excludeMessageIds?.has(reply?.messageId)) continue;
     if (user.role === "event" && user.userId && user.scope?.kind === "channel" && durable && scope.kind === "channel" &&
         user.at >= now - AI_TURN_LOG_RETENTION_MS && typeof user.content === "string") {
-      pairs.push([user, { content: "" }]);
+      pairs.push([user, { content: "" }, id]);
       continue;
     }
     if (eventsOnly || user.role !== "user" || reply?.role !== "assistant") continue;
+    if (exchangeSources(reply).some(id => !memoryPrefs.allowed(guildId, id, reply.at ?? user.at))) continue;
     if (!durable && user.guildId !== guildId) continue;
     if (!(user.at >= now - AI_TURN_LOG_RETENTION_MS)) continue;
     // Scheduled posts stay visible in live channel chat only. They have no
@@ -144,7 +147,7 @@ function scopedPairs({ guildId, channelId, userId, scope, recall, eventsOnly, li
     if (typeof user.content !== "string" || typeof reply.content !== "string") continue;
     const recent = !durable || live.some(t => t.role === "user" && t.userId === user.userId &&
       t.content === user.content && inScope(t, scope, userId));
-    pairs.push([{ ...user, recent }, reply]);
+    pairs.push([{ ...user, recent }, reply, id]);
   }
   return pairs;
 }
@@ -153,22 +156,20 @@ function getConversationContext(options) {
   return selectConversation({ ...options, pairs: scopedPairs(options) });
 }
 
-async function lookupConversation(options, encode = semanticScores) {
+async function lookupConversation(options, rewrite) {
   const version = memoryPrefs.revision(options.guildId);
-  const pairs = scopedPairs(options);
-  const exact = selectConversation({ ...options, pairs });
-  if (!options.recall || exact.hits || !pairs.length || !options.maxChars) return exact;
-  const terms = searchTerms(options.query).join(" ");
-  if (!terms) return exact;
-  const pool = pairs.slice(0, 24);
-  const scores = await encode(terms, pool.map(([u, r]) => {
-    const question = u.content.replace(/^<sender [^\n]*\n/, "").slice(0, 85);
-    return r.content ? question + " " + r.content.slice(0, 34) : question;
-  }));
-  if (version !== memoryPrefs.revision(options.guildId)) return selectConversation({ ...options, pairs: [] });
-  const best = scores.indexOf(Math.max(...scores));
-  if (best < 0 || scores[best] < 0.52) return exact;
-  return selectConversation({ ...options, pairs, semanticHit: pool[best][0] });
+  let pairs = scopedPairs(options);
+  if (!options.recall || !pairs.length || !options.maxChars) return selectConversation({ ...options, pairs });
+  const terms = searchTerms(options.query);
+  let ranked = rankPairs(pairs, terms, options.guildId);
+  if (rewrite && options.recallOnly && !options.searchOnly && terms.length &&
+      wantsRecall(options.query) && (!ranked.length || ranked[0].score < 12)) {
+    const variants = await expandQuery(terms, rewrite);
+    if (version !== memoryPrefs.revision(options.guildId)) return selectConversation({ ...options, pairs: [] });
+    pairs = scopedPairs(options);
+    ranked = rankPairs(pairs, terms, options.guildId, variants);
+  }
+  return selectConversation({ ...options, pairs, ranked });
 }
 
 function recordAITurn(channelId, role, content, maxTurns, meta = {}) {

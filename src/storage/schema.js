@@ -1,3 +1,5 @@
+const { configureSearch } = require("./search");
+
 // Append a migration here for each schema version. Discord snowflakes never
 // pass through JS numbers, even when this is the first import of an old guild.
 const migrations = [`
@@ -92,12 +94,28 @@ CREATE TABLE provenance_authors (
 ) STRICT;
 CREATE INDEX sources_by_author ON provenance_authors(user_id,source_id);
 CREATE TABLE imports (name TEXT PRIMARY KEY, imported_at INTEGER NOT NULL) STRICT;
+`, `
+-- FTS rowids must survive VACUUM. SQLite can renumber implicit rowids.
+DROP VIEW channel_history;
+CREATE TABLE events_v2 (
+  id INTEGER PRIMARY KEY, guild_id TEXT, channel_id TEXT NOT NULL, seq INTEGER NOT NULL,
+  user_id TEXT, at INTEGER NOT NULL, body TEXT NOT NULL, UNIQUE(channel_id,seq)
+) STRICT;
+INSERT INTO events_v2(guild_id,channel_id,seq,user_id,at,body) SELECT * FROM channel_events;
+DROP TABLE channel_events;
+ALTER TABLE events_v2 RENAME TO channel_events;
+CREATE INDEX events_by_author ON channel_events(guild_id,user_id);
+CREATE INDEX events_by_age ON channel_events(at);
+CREATE INDEX events_by_channel ON channel_events(guild_id,channel_id,seq);
+CREATE VIEW channel_history AS
+  SELECT guild_id,channel_id,seq,at,body,answer,turns FROM exchanges UNION ALL
+  SELECT guild_id,channel_id,seq,at,body,NULL,1 FROM channel_events;
 `];
 
 function migrate(db) {
   const { user_version: version } = db.prepare("PRAGMA user_version").get();
   if (version > migrations.length) throw Error("Unsupported newer SQLite schema");
-  if (version === migrations.length) return;
+  if (version === migrations.length) return configureSearch(db);
   db.exec("BEGIN IMMEDIATE");
   try {
     for (const sql of migrations.slice(version)) db.exec(sql);
@@ -106,6 +124,7 @@ function migrate(db) {
     db.exec("ROLLBACK");
     throw error;
   }
+  configureSearch(db);
 }
 
 module.exports = { migrate };
