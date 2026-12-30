@@ -19,7 +19,7 @@ const memoryPrefs = require("../memory-preferences");
 // literally contains it, and user-profile-store confirms it only after it shows
 // is used by ≥2 different people. Buffer is in-memory on purpose — raw chat of
 // people who never talked to 西寶 is not written to disk; a restart just delays
-// the next batch. Confirmed aliases persist in user-profiles.json.
+// the next batch. Confirmed aliases persist in SQLite.
 
 const {
   ALIAS_EXTRACT_MIN_INTERVAL_MS,

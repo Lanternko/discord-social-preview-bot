@@ -12,7 +12,7 @@ const memoryPrefs = require("../memory-preferences");
 //   1. Channel topics — a few recent lines from the other rooms that are still
 //      warm. NOT a summary: summarising would cost an extra model call, and raw
 //      previews are what the story wants anyway (a real sentence to riff on).
-//   2. Member interests — already sitting in data/user-profiles.json, written by
+//   2. Member interests — already in SQLite user_profiles, written by
 //      the observation extractor. The chain only ever injects the SPEAKER's
 //      profile; a story needs the cast's.
 //

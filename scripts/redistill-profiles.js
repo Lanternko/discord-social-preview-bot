@@ -3,10 +3,7 @@
 // the current structured form (fixed fields, short items, each with its own
 // provenance) using the current consolidation persona.
 //
-// Why a standalone script and not a bot feature: the running bot holds the
-// profile store in an in-memory cache and rewrites the whole JSON file on
-// every save — a second process writing the same file would be silently
-// clobbered. So this MUST run while the bot is stopped (deploy window).
+// Run offline so a slow model response cannot overwrite newer observations.
 // The script refuses to start if a bot process is visible; --force overrides.
 //
 // Usage:
@@ -27,7 +24,7 @@ const {
   listUserProfiles,
   setProfileItems,
   renderProfileText,
-  STORE_PATH,
+  listGuildIds,
 } = require("../src/user-profile-store");
 const { runConsolidation, countItems } = require("../src/ai/observation-extractor");
 const { buildRunChainForGuild } = require("../src/ai/profile-sweep");
@@ -56,23 +53,12 @@ function botIsRunning() {
   }
 }
 
-function listGuildIds() {
-  // The store has no guild enumeration — read the raw file for ids only;
-  // all writes still go through the store so sanitization applies.
-  const fs = require("node:fs");
-  try {
-    return Object.keys(JSON.parse(fs.readFileSync(STORE_PATH, "utf8")));
-  } catch {
-    return [];
-  }
-}
-
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function main() {
   if (botIsRunning() && !FORCE) {
     console.error(
-      "[redistill] a bot process (src/index.js) appears to be running — its in-memory store cache would clobber this migration. Stop the bot first (and mind the watchdog cron), or pass --force if this is a false match.",
+      "[redistill] a bot process (src/index.js) appears to be running — avoid concurrent profile changes. Stop the bot first (and mind the watchdog cron), or pass --force if this is a false match.",
     );
     process.exit(1);
   }

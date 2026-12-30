@@ -25,9 +25,7 @@ async function handleControl(interaction, sub, names) {
   const reply = content => interaction.reply({ content, flags: MessageFlags.Ephemeral });
   const id = user.id;
   if (sub === "off") {
-    const oldName = require("./user-profile-store").getUserProfile(guildId, id)?.name;
-    prefs.setEnabled(guildId, id, false);
-    eraseUserData(guildId, id, [...names, oldName]);
+    eraseUserData(guildId, id, names, { disable: true });
     return reply("已清除你在這個伺服器的個人記憶、問答、參與的小組問答、你建立的事件與活躍度。持續停用至 /memory on。");
   }
   if (sub === "on") prefs.setEnabled(guildId, id, true);

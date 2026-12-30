@@ -2,7 +2,8 @@ const memoryPrefs = require("../memory-preferences");
 const { semanticScores } = require("./semantic-search");
 const { searchTerms } = require("./memory-search");
 const { inScope, selectConversation } = require("./conversation-recall");
-const fs = require("node:fs");
+const { statement, withTransaction, afterCommit } = require("../storage/database");
+const { appendTurns, readPairs, MAX_TURNS, participants } = require("../storage/history");
 const path = require("node:path");
 const { AI_MEMORY_TTL_MS, AI_TURN_LOG_RETENTION_DAYS } = require("../config");
 
@@ -10,171 +11,68 @@ const { AI_MEMORY_TTL_MS, AI_TURN_LOG_RETENTION_DAYS } = require("../config");
 const aiConversationHistory = new Map();
 
 const DISTILL_LOG_PATH = path.join(__dirname, "..", "..", "data", "ai-turn-log.json");
-const DISTILL_LOG_BAK_PATH = DISTILL_LOG_PATH + ".bak";
-const DISTILL_LOG_MAX_TURNS_PER_CHANNEL = 500;
+const DISTILL_LOG_MAX_TURNS_PER_CHANNEL = MAX_TURNS;
 const AI_TURN_LOG_RETENTION_MS = AI_TURN_LOG_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 const CONTROL_CHARS_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g;
 
-let distillLogCache = null;
-
-function loadDistillLog() {
-  if (distillLogCache !== null) return distillLogCache;
-  try {
-    const raw = fs.readFileSync(DISTILL_LOG_PATH, "utf8");
-    const parsed = JSON.parse(raw);
-    distillLogCache = parsed && typeof parsed === "object" ? parsed : { channels: {} };
-  } catch (err) {
-    if (err.code !== "ENOENT") {
-      console.warn(`[ai-memory] failed to read ${DISTILL_LOG_PATH}: ${err.message}`);
-    }
-    distillLogCache = { channels: {} };
-  }
-  if (!distillLogCache.channels || typeof distillLogCache.channels !== "object") {
-    distillLogCache.channels = {};
-  }
-  return distillLogCache;
-}
-
-function saveDistillLog() {
-  const data = distillLogCache ?? { channels: {} };
-  fs.mkdirSync(path.dirname(DISTILL_LOG_PATH), { recursive: true });
-  try {
-    fs.copyFileSync(DISTILL_LOG_PATH, DISTILL_LOG_BAK_PATH);
-  } catch (_) {
-    // no existing file to back up
-  }
-  const tmp = DISTILL_LOG_PATH + ".tmp";
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
-  fs.renameSync(tmp, DISTILL_LOG_PATH);
-}
-
-function cleanContent(content) {
-  if (!content || typeof content !== "string") return "";
-  return content.replace(CONTROL_CHARS_RE, " ").trim();
-}
-
-function appendDistillTurn(channelId, role, content, meta) {
-  if (!channelId || !role || !memoryPrefs.allowed(meta.guildId, meta.userId)) return;
-  const clean = cleanContent(content);
-  if (!clean) return;
-
-  const data = loadDistillLog();
-  const now = Date.now();
-  const entry = data.channels[channelId] || {
-    guildId: meta.guildId || null,
-    turns: [],
-    lastActivity: null,
-  };
-  if (meta.guildId) entry.guildId = meta.guildId;
-  entry.turns.push({
-    role,
-    content: clean,
-    at: now,
-    userId: meta.userId || null,
-    displayName: meta.displayName || null,
+function durableTurn(role, content, meta, at) {
+  if (typeof content !== "string" || !role) return null;
+  const clean = content.replace(CONTROL_CHARS_RE, " ").trim();
+  if (!clean) return null;
+  return {
+    role, content: clean, at, userId: meta.userId || null, displayName: meta.displayName || null,
     ...(meta.scope ? { scope: meta.scope } : {}),
     ...(meta.sourceIds?.length ? { sourceIds: meta.sourceIds } : {}),
-  });
-  entry.lastActivity = now;
-  if (entry.turns.length > DISTILL_LOG_MAX_TURNS_PER_CHANNEL) {
-    entry.turns = entry.turns.slice(-DISTILL_LOG_MAX_TURNS_PER_CHANNEL);
-  }
-  data.channels[channelId] = entry;
-  return true;
+  };
 }
 
 function recordDistillTurn(channelId, role, content, meta = {}) {
-  if (appendDistillTurn(channelId, role, content, meta)) saveDistillLog();
+  if (!channelId || participants(meta).some(id => !memoryPrefs.allowed(meta.guildId, id))) return;
+  const turn = durableTurn(role, content, meta, Date.now());
+  if (turn) appendTurns(meta.guildId ?? null, channelId, [turn]);
 }
 
-// saveDistillLog copies the previous file to .bak first, so after removing
-// turns the .bak still has them. Overwrite it with the trimmed state.
-function scrubDistillLogBackup() {
-  try {
-    fs.copyFileSync(DISTILL_LOG_PATH, DISTILL_LOG_BAK_PATH);
-  } catch (_) {
-    // nothing saved yet — no backup to scrub
-  }
-}
-
-// Erasure: one member's turns in one guild, plus 西寶's reply to each (the
-// pair is recorded back to back, and the reply quotes/answers them). The
-// short-term history of touched channels goes too. A shared exchange is
-// removed as a unit if the person was in its member list.
-function deleteUserTurns(guildId, userId) {
-  if (!guildId || !userId) return 0;
-  const data = loadDistillLog();
-  let removed = 0;
-  for (const [channelId, entry] of Object.entries(data.channels)) {
-    if (entry.guildId !== guildId || !Array.isArray(entry.turns)) continue;
-    const kept = [];
-    let dropReply = false;
-    for (const turn of entry.turns) {
-      const theirs = turn.userId === userId || turn.scope?.members?.includes(userId) || turn.sourceIds?.includes(userId);
-      if (theirs || (dropReply && turn.role === "assistant")) {
-        removed += 1;
-        dropReply = theirs;
-        continue;
+function eraseTurns(guildId, userId) {
+  return withTransaction(() => {
+    const removed = userId
+      ? statement(`DELETE FROM exchanges WHERE guild_id=? AND id IN
+          (SELECT exchange_id FROM exchange_members WHERE user_id=?) RETURNING channel_id,turns`).all(guildId, userId)
+      : statement("DELETE FROM exchanges WHERE guild_id=? RETURNING channel_id,turns").all(guildId);
+    const events = userId
+      ? statement("DELETE FROM channel_events WHERE guild_id=? AND user_id=? RETURNING channel_id").all(guildId, userId)
+      : statement("DELETE FROM channel_events WHERE guild_id=? RETURNING channel_id").all(guildId);
+    const touched = new Set([...removed, ...events].map(row => row.channel_id));
+    afterCommit(() => {
+      // The live cache can outlast the stored pair after a retention sweep.
+      for (const [id, entry] of aiConversationHistory) {
+        if (touched.has(id) || entry.turns.some(t => t.guildId === guildId &&
+            (!userId || participants(t).includes(userId)))) aiConversationHistory.delete(id);
       }
-      dropReply = false;
-      kept.push(turn);
-    }
-    if (kept.length === entry.turns.length) continue;
-    aiConversationHistory.delete(channelId);
-    if (kept.length === 0) delete data.channels[channelId];
-    else entry.turns = kept;
-  }
-  if (removed > 0) {
-    saveDistillLog();
-    scrubDistillLogBackup();
-  }
-  return removed;
+    });
+    return removed.reduce((n, row) => n + row.turns, events.length);
+  });
+}
+
+function deleteUserTurns(guildId, userId) {
+  return guildId && userId ? eraseTurns(guildId, userId) : 0;
 }
 
 function deleteGuildTurns(guildId) {
-  if (!guildId) return 0;
-  const data = loadDistillLog();
-  let removed = 0;
-  for (const [channelId, entry] of Object.entries(data.channels)) {
-    if (entry.guildId !== guildId) continue;
-    removed += (entry.turns || []).length;
-    delete data.channels[channelId];
-    aiConversationHistory.delete(channelId);
-  }
-  if (removed > 0) {
-    saveDistillLog();
-    scrubDistillLogBackup();
-  }
-  return removed;
+  return guildId ? eraseTurns(guildId) : 0;
 }
 
 function listDistillLogGuildIds() {
-  const ids = new Set();
-  for (const entry of Object.values(loadDistillLog().channels)) {
-    if (entry.guildId) ids.add(entry.guildId);
-  }
-  return [...ids];
+  return statement(`SELECT guild_id FROM exchanges WHERE guild_id IS NOT NULL
+    UNION SELECT guild_id FROM channel_events WHERE guild_id IS NOT NULL`).all().map(row => row.guild_id);
 }
 
-// The per-channel cap only bites in busy channels; a quiet one would keep
-// its raw text forever. This is the time bound.
 function pruneExpiredDistillTurns(maxAgeMs = AI_TURN_LOG_RETENTION_MS, now = Date.now()) {
-  const data = loadDistillLog();
-  const cutoff = now - maxAgeMs;
-  let removed = 0;
-  for (const [channelId, entry] of Object.entries(data.channels)) {
-    const turns = Array.isArray(entry.turns) ? entry.turns : [];
-    const kept = turns.filter((t) => typeof t.at === "number" && t.at >= cutoff);
-    if (kept.length === turns.length) continue;
-    removed += turns.length - kept.length;
-    if (kept.length === 0) delete data.channels[channelId];
-    else entry.turns = kept;
-  }
-  if (removed > 0) {
-    saveDistillLog();
-    scrubDistillLogBackup();
-  }
-  return removed;
+  return withTransaction(() => {
+    const cutoff = now - maxAgeMs;
+    const events = statement("DELETE FROM channel_events WHERE at < ?").run(cutoff).changes;
+    return statement("DELETE FROM exchanges WHERE at < ? RETURNING turns").all(cutoff)
+      .reduce((count, row) => count + row.turns, events);
+  });
 }
 
 function cleanupAIConversationHistory() {
@@ -193,7 +91,7 @@ function getChannelAIHistory(channelId) {
 }
 
 function exchangeSources(user) {
-  return [...new Set([user.userId, ...(user.scope?.members || []), ...(user.sourceIds || [])].filter(Boolean))];
+  return [...new Set(participants(user))];
 }
 
 // Only a successful Discord send gets a message ID. Never infer authorship
@@ -219,12 +117,11 @@ function scopedPairs({ guildId, channelId, userId, scope, recall, eventsOnly, li
   if (!userId || !memoryPrefs.allowed(guildId, userId)) return [];
   cleanupAIConversationHistory();
   const live = aiConversationHistory.get(channelId)?.turns || [];
-  const log = recall && guildId && scope.kind !== "guild" ? loadDistillLog().channels[channelId] : null;
-  const durable = log?.guildId === guildId && Array.isArray(log?.turns);
-  const turns = durable ? log.turns : live;
+  const durable = recall && guildId && scope.kind !== "guild";
+  const turns = durable ? readPairs(guildId, channelId) : live;
   const pairs = [];
   for (let i = turns.length - 1; i >= 0; i--) {
-    const user = turns[i], reply = turns[i + 1];
+    const [user, reply] = durable ? turns[i] : [turns[i], turns[i + 1]];
     if (user.role === "assistant" || exchangeSources(user).some(id => !memoryPrefs.allowed(guildId, id, user.at))) continue;
     if (!durable && excludeMessageIds?.has(reply?.messageId)) continue;
     if (user.role === "event" && user.userId && user.scope?.kind === "channel" && durable && scope.kind === "channel" &&
@@ -289,22 +186,15 @@ function recordExchange(channelId, guildId, maxTurns, question, answer) {
 
 function recordTurns(channelId, maxTurns, turns) {
   const now = Date.now();
-  let entry = aiConversationHistory.get(channelId);
-  if (!entry) {
-    entry = { turns: [], lastActivity: now };
+  const durable = turns.map(t => durableTurn(t.role, t.content, t, now)).filter(Boolean);
+  if (channelId) appendTurns(turns[0].guildId ?? null, channelId, durable);
+  afterCommit(() => {
+    const entry = aiConversationHistory.get(channelId) ?? { turns: [] };
+    for (const turn of turns) entry.turns.push({ ...turn, at: now });
+    entry.lastActivity = now;
+    entry.turns = entry.turns.slice(-maxTurns * 2);
     aiConversationHistory.set(channelId, entry);
-  }
-  for (const turn of turns) entry.turns.push({ ...turn, at: now });
-  entry.lastActivity = now;
-  const maxEntries = maxTurns * 2;
-  if (entry.turns.length > maxEntries) {
-    entry.turns = entry.turns.slice(-maxEntries);
-  }
-  let changed = false;
-  for (const turn of turns) {
-    if (appendDistillTurn(channelId, turn.role, turn.content, turn)) changed = true;
-  }
-  if (changed) saveDistillLog();
+  });
 }
 
 const AI_MEMORY_SWEEP_INTERVAL_MS = Math.max(
@@ -329,7 +219,9 @@ function stopMemorySweepTimer() {
 }
 
 function resetDistillLogCacheForTests() {
-  distillLogCache = { channels: {} };
+  if (process.env.XIBAO_DB_PATH !== ":memory:") return;
+  statement("DELETE FROM exchanges").run();
+  statement("DELETE FROM channel_events").run();
 }
 
 module.exports = {

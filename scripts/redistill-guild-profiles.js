@@ -3,10 +3,7 @@
 // (話題／互動風格／群內梗, each citing its source). Every migrated item is
 // tentative and ages out after 60 days unless new observations re-confirm it.
 //
-// Same constraint as redistill-profiles.js: the running bot caches the guild
-// store in memory and rewrites the whole file on every save, so a real run
-// MUST happen while the bot is stopped. --dry-run only reads and may run
-// alongside the bot.
+// Stop the bot for writes to avoid overwriting concurrent profile changes.
 //
 // Usage:
 //   node scripts/redistill-guild-profiles.js --dry-run    # preview old vs new
@@ -16,12 +13,11 @@
 require("dotenv").config();
 
 const { execSync } = require("node:child_process");
-const fs = require("node:fs");
 const {
   getGuildProfile,
   setGuildProfileItems,
   renderGuildProfileText,
-  STORE_PATH,
+  listGuildIds,
 } = require("../src/guild-profile-store");
 const { runGuildConsolidation, countGuildItems } = require("../src/ai/observation-extractor");
 const { buildRunChainForGuild } = require("../src/ai/profile-sweep");
@@ -50,20 +46,12 @@ function botIsRunning() {
   }
 }
 
-function listGuildIds() {
-  try {
-    return Object.keys(JSON.parse(fs.readFileSync(STORE_PATH, "utf8")));
-  } catch {
-    return [];
-  }
-}
-
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function main() {
   if (!DRY_RUN && botIsRunning() && !FORCE) {
     console.error(
-      "[redistill-guild] a bot process (src/index.js) appears to be running — its in-memory store cache would clobber this migration. Stop the bot first (and mind the watchdog cron), or pass --force if this is a false match.",
+      "[redistill-guild] a bot process (src/index.js) appears to be running — avoid concurrent profile changes. Stop the bot first (and mind the watchdog cron), or pass --force if this is a false match.",
     );
     process.exit(1);
   }

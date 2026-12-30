@@ -18,6 +18,7 @@ const {
   clearGuildDeparture,
   listDepartures,
 } = require("./guild-departure-store");
+const { pruneExpiredProvenance } = require("./message-provenance");
 const { pruneExpiredSightings } = require("./repost-store");
 const { unregisterJob } = require("./scheduler");
 const { pruneVideoCache } = require("./social-video");
@@ -72,6 +73,8 @@ function runRetentionSweep(client) {
     if (turns > 0) console.log(`[retention] pruned ${turns} expired turn-log entries`);
     const sightings = pruneExpiredSightings();
     if (sightings > 0) console.log(`[retention] pruned ${sightings} expired repost records`);
+    const snapshots = pruneExpiredProvenance();
+    if (snapshots > 0) console.log(`[retention] pruned ${snapshots} expired provenance records`);
     const marked = markMissingGuilds(client);
     if (marked.length > 0) {
       console.log(`[retention] ${marked.length} guild(s) no longer joined, erasing in ${GUILD_DATA_RETENTION_DAYS}d: ${marked.join(",")}`);

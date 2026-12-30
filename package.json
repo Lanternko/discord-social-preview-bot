@@ -7,7 +7,8 @@
   "type": "commonjs",
   "scripts": {
     "start": "node src/index.js",
-    "test": "npm run test:pure && npm run test:routing && npm run test:circuit && npm run test:voice && npm run test:skills && npm run test:translation && npm run test:memory && npm run test:repost && npm run test:video && npm run test:browser && npm run test:persona",
+    "test": "npm run test:pure && npm run test:routing && npm run test:circuit && npm run test:voice && npm run test:skills && npm run test:translation && npm run test:memory && npm run test:repost && npm run test:video && npm run test:browser && npm run test:persona && npm run test:sqlite",
+    "test:sqlite": "node scripts/smoke-sqlite.js",
     "test:browser": "node scripts/smoke-browser-pool.js",
     "test:persona": "node scripts/eval-persona.js",
     "test:translation": "node scripts/smoke-translation.js",

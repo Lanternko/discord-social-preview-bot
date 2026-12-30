@@ -3,16 +3,10 @@ const memoryPrefs = require("./memory-preferences");
 // server" to 西寶 so she can be more familiar with frequent talkers and
 // generic-shy with strangers — without us hand-curating any list.
 //
-// Storage: in-memory map + debounced 60s flush to data/familiarity.json. We
-// can't write on every messageCreate (busy guilds = constant disk IO) and we
-// can't only flush on shutdown (crashes lose data) — debounced is the
-// compromise. Worst case loss = ~60s of counts.
-
-const fs = require("node:fs");
+const { statement } = require("./storage/database");
 const path = require("node:path");
 
 const STORE_PATH = path.join(__dirname, "..", "data", "familiarity.json");
-const FLUSH_INTERVAL_MS = 60 * 1000;
 const ROSTER_LIMIT = 20;
 
 // Tier thresholds, ordered high → low for first-match lookup.
@@ -24,87 +18,29 @@ const TIERS = [
   { min: 1, label: "剛認識" },
 ];
 
-let cache = null;
-let dirty = false;
-let flushTimer = null;
-
-function load() {
-  if (cache !== null) return cache;
-  try {
-    const raw = fs.readFileSync(STORE_PATH, "utf8");
-    const parsed = JSON.parse(raw);
-    cache = parsed && typeof parsed === "object" ? parsed : {};
-  } catch (err) {
-    if (err.code !== "ENOENT") {
-      console.warn(`[familiarity] failed to read ${STORE_PATH}: ${err.message}`);
-    }
-    cache = {};
-  }
-  return cache;
-}
-
-function flush() {
-  if (!dirty || cache === null) return;
-  try {
-    fs.mkdirSync(path.dirname(STORE_PATH), { recursive: true });
-    fs.writeFileSync(STORE_PATH, JSON.stringify(cache, null, 2));
-    dirty = false;
-  } catch (err) {
-    console.warn(`[familiarity] flush failed: ${err.message}`);
-  }
-}
-
-function startFlushTimer() {
-  if (flushTimer) return;
-  flushTimer = setInterval(flush, FLUSH_INTERVAL_MS);
-  flushTimer.unref?.();
-}
-
-function stopFlushTimer() {
-  if (!flushTimer) return;
-  clearInterval(flushTimer);
-  flushTimer = null;
-}
+// One indexed increment per message, no deferred state to resurrect on erase.
+function flush() {}
+function stopFlushTimer() {}
 
 function recordMessage(guildId, userId, displayName) {
   if (!guildId || !userId || !memoryPrefs.allowed(guildId, userId)) return;
-  const data = load();
-  if (!data[guildId]) data[guildId] = {};
-  const entry = data[guildId][userId] || { name: displayName || "未知", count: 0 };
-  entry.count += 1;
-  if (displayName) entry.name = displayName;
-  data[guildId][userId] = entry;
-  dirty = true;
-  startFlushTimer();
+  statement(`INSERT INTO familiarity VALUES (?,?,?,1)
+    ON CONFLICT(guild_id,user_id) DO UPDATE SET count=count+1,name=coalesce(?,name)`)
+    .run(guildId, userId, displayName || "未知", displayName || null);
 }
 
-// Erasure writes through immediately — a deletion sitting in the 60s flush
-// window would be lost (i.e. undone) by a crash.
 function deleteUserFamiliarity(guildId, userId) {
   if (!guildId || !userId) return null;
-  const data = load();
-  const removed = data[guildId]?.[userId];
-  if (!removed) return null;
-  delete data[guildId][userId];
-  if (Object.keys(data[guildId]).length === 0) delete data[guildId];
-  dirty = true;
-  flush();
-  return removed;
+  const row = statement("DELETE FROM familiarity WHERE guild_id=? AND user_id=? RETURNING name,count").get(guildId, userId);
+  return row ? { ...row } : null;
 }
 
 function deleteGuildFamiliarity(guildId) {
-  if (!guildId) return 0;
-  const data = load();
-  if (!(guildId in data)) return 0;
-  const count = Object.keys(data[guildId]).length;
-  delete data[guildId];
-  dirty = true;
-  flush();
-  return count;
+  return guildId ? statement("DELETE FROM familiarity WHERE guild_id=?").run(guildId).changes : 0;
 }
 
 function listGuildIds() {
-  return Object.keys(load());
+  return statement("SELECT DISTINCT guild_id FROM familiarity").all().map(row => row.guild_id);
 }
 
 function tierLabel(count) {
@@ -116,13 +52,11 @@ function tierLabel(count) {
 
 function getFamiliarityRoster(guildId) {
   if (!guildId) return [];
-  const data = load();
-  const entries = data[guildId] || {};
-  return Object.entries(entries)
-    .filter(([id, e]) => e.count > 0 && memoryPrefs.allowed(guildId, id))
-    .sort(([, a], [, b]) => b.count - a.count)
-    .slice(0, ROSTER_LIMIT)
-    .map(([userId, e]) => ({ userId, name: e.name, count: e.count, tier: tierLabel(e.count) }));
+  return statement(`SELECT f.user_id AS userId, f.name, f.count FROM familiarity f
+    LEFT JOIN memory_preferences p USING(guild_id,user_id)
+    WHERE f.guild_id=? AND f.count>0 AND (p.since IS NULL OR p.since BETWEEN 1 AND ?)
+    ORDER BY f.count DESC,f.rowid LIMIT ?`).all(guildId, Date.now(), ROSTER_LIMIT)
+    .map(row => ({ ...row, tier: tierLabel(row.count) }));
 }
 
 const { sanitizeName } = require("./utils");
@@ -156,11 +90,7 @@ function buildFamiliarityBlock(roster) {
   return "\n\n" + lines.join("\n");
 }
 
-function resetCacheForTests() {
-  cache = null;
-  dirty = false;
-  stopFlushTimer();
-}
+function resetCacheForTests() {}
 
 module.exports = {
   STORE_PATH,

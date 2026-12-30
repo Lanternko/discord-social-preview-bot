@@ -40,6 +40,7 @@ const { recordPassiveMessage, maybeExtractAliases } = require("./ai/alias-extrac
 const { startMemorySweepTimer, stopMemorySweepTimer } = require("./ai/memory");
 const { startProfileSweepTimer, stopProfileSweepTimer } = require("./ai/profile-sweep");
 const { startScheduler, stopScheduler } = require("./scheduler");
+const { getDatabase, closeDatabase } = require("./storage/database");
 const { startRetentionSweep, stopRetentionSweep } = require("./data-retention");
 const { markGuildDeparted, clearGuildDeparture } = require("./guild-departure-store");
 const {
@@ -355,12 +356,14 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
     stopMemorySweepTimer();
     stopProfileSweepTimer();
     flushFamiliarity();
+    closeDatabase();
     stopFamiliarityFlushTimer();
     process.exit(0);
   });
 }
 
 if (require.main === module) {
+  getDatabase({ checkProjectData: true });
   client.login(DISCORD_TOKEN);
 }
 

@@ -133,11 +133,12 @@
 | `RECAP_DEEPSEEK_TIMEOUT_MS` | `90000` | Daily-recap-only DeepSeek timeout. Recaps explicitly keep thinking enabled and retain `DEEPSEEK_REASONING_HEADROOM` |
 | `RECAP_GEMINI_TIMEOUT_MS` | `45000` | Daily-recap-only Gemini fallback timeout. The recap chain excludes Groq/Llama |
 | `AI_PERSONA` | built-in 西寶 persona | System instruction template — override to reshape personality. Placeholders `{SENTENCE_MIN}` / `{SENTENCE_MAX}` are replaced per AI plan |
+| `XIBAO_DB_PATH` | `data/xibao.sqlite` | SQLite 檔案路徑，可指定絕對路徑。測試可用 `:memory:`，關閉連線即清空 |
 | `AI_SEMANTIC_SEARCH` | `true` | 已執行 `npm run memory:setup` 時使用本機多語模型，設為 false 僅用文字搜尋 |
 | `AI_MEMORY_CONTEXT_CHARS` | `6000` | 直接引文、群聊、短期問答、歷史命中、人物與摘要共用的 UTF-16 字元上限。分配順序見[記憶](memory.md#即時群聊與送出)。 |
 | `AI_MEMORY_RECALL_LIMIT` | `3` | 單次最多引用幾組舊問答，仍受方案輪數與字元上限約束 |
 | `AI_MEMORY_TTL_MS` | `1800000` | Inactivity before channel memory is evicted (30 min) |
-| `AI_TURN_LOG_RETENTION_DAYS` | `90` | Turns in `data/ai-turn-log.json` older than this are pruned (startup + daily). Stated in the privacy policy — change both together |
+| `AI_TURN_LOG_RETENTION_DAYS` | `90` | Turns in SQLite older than this are pruned (startup + daily). Stated in the privacy policy — change both together |
 | `GUILD_DATA_RETENTION_DAYS` | `30` | Days after the bot leaves a guild before that guild's stored data is erased (cancelled if it rejoins). Stated in the privacy policy |
 | `AI_LONG_TERM_MEMORY_ENABLED` | `true` | Enables user/guild long-term observation extraction, profile prompt blocks and retained conversation lookup |
 | `ALIAS_PASSIVE_ENABLED` | `true` | Learn nicknames from all chat in guilds 西寶 keeps memory for (not just rows around an @mention) |

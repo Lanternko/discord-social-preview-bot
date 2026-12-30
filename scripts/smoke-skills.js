@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+process.env.XIBAO_DB_PATH = ":memory:";
 // Smoke test for the AI skill registry (src/ai/skills).
 //
 // Guards three things the rest of the suite cannot see:

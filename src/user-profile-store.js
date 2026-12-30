@@ -1,10 +1,10 @@
 const memoryPrefs = require("./memory-preferences");
-const fs = require("node:fs");
+const { statement, withTransaction } = require("./storage/database");
+const { readUser, writeUser, insertPending } = require("./storage/profiles");
 const path = require("node:path");
 const { sanitizeName } = require("./utils");
 
 const STORE_PATH = path.join(__dirname, "..", "data", "user-profiles.json");
-const BAK_PATH = STORE_PATH + ".bak";
 
 const OBSERVATION_MAX_LEN = 120;
 const PROFILE_MAX_LEN = 500;
@@ -52,37 +52,6 @@ const STABLE_MIN_DISTINCT_MESSAGES = 3;
 const STABLE_TIME_GAP_MS = 6 * 60 * 60 * 1000;
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f-\x9f]/g;
 
-let cache = null;
-
-function load() {
-  if (cache !== null) return cache;
-  try {
-    const raw = fs.readFileSync(STORE_PATH, "utf8");
-    const parsed = JSON.parse(raw);
-    cache = parsed && typeof parsed === "object" ? parsed : {};
-  } catch (err) {
-    if (err.code !== "ENOENT") {
-      console.warn(`[user-profiles] failed to read ${STORE_PATH}: ${err.message}`);
-    }
-    cache = {};
-  }
-  return cache;
-}
-
-function save() {
-  const data = cache ?? {};
-  const dir = path.dirname(STORE_PATH);
-  fs.mkdirSync(dir, { recursive: true });
-  try {
-    fs.copyFileSync(STORE_PATH, BAK_PATH);
-  } catch (_) {
-    // no existing file to back up — fine
-  }
-  const tmp = STORE_PATH + ".tmp";
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
-  fs.renameSync(tmp, STORE_PATH);
-}
-
 function clampConfidence(val) {
   if (typeof val !== "number" || !Number.isFinite(val)) return 0.5;
   return Math.max(0, Math.min(1, val));
@@ -120,34 +89,29 @@ function capText(text, limit) {
 function appendPendingInteraction(guildId, userId, displayName, userText, assistantText, meta = {}) {
   if (!memoryPrefs.allowed(guildId, userId, meta.at)) return false;
   if (!guildId || !userId) return false;
-  const data = load();
-  if (!data[guildId]) data[guildId] = {};
-  const entry = data[guildId][userId] || makeEmptyEntry(displayName);
-  if (displayName) entry.name = sanitizeName(displayName);
-  if (!entry.pendingInteractions) entry.pendingInteractions = [];
-
+  if (meta.sourceIds?.some(id => !memoryPrefs.allowed(guildId, id, meta.at))) return false;
   const messageId = meta.messageId ? String(meta.messageId) : null;
-  if (messageId && entry.pendingInteractions.some((p) => p.messageId === messageId)) {
-    return false;
-  }
-
-  entry.pendingInteractions.push({
-    userText: capText(userText, PENDING_TEXT_MAX_LEN),
-    assistantText: capText(assistantText, PENDING_TEXT_MAX_LEN),
-    at: typeof meta.at === "number" && Number.isFinite(meta.at) ? meta.at : Date.now(),
-    messageId,
-    source: meta.source === "passive" ? "passive" : "direct",
+  return withTransaction(() => {
+    if (messageId && statement(`SELECT 1 FROM pending_interactions
+      WHERE guild_id=? AND user_id=? AND message_id=?`).get(guildId, userId, messageId)) return false;
+    const now = Date.now();
+    const { pendingInteractions, ...entry } = makeEmptyEntry(displayName);
+    entry.updatedAt = now;
+    statement(`INSERT INTO user_profiles VALUES (?,?,?) ON CONFLICT(guild_id,user_id)
+      DO UPDATE SET body=json_set(body,'$.updatedAt',?,'$.name',coalesce(?,json_extract(body,'$.name')))`)
+      .run(guildId, userId, JSON.stringify(entry),
+        now, displayName ? entry.name : null);
+    insertPending(guildId, userId, {
+      userText: capText(userText, PENDING_TEXT_MAX_LEN),
+      assistantText: capText(assistantText, PENDING_TEXT_MAX_LEN),
+      at: Number.isFinite(meta.at) ? meta.at : now,
+      messageId,
+      source: meta.source === "passive" ? "passive" : "direct",
+    }, meta.sourceIds);
+    statement(`DELETE FROM pending_interactions WHERE id IN (SELECT id FROM pending_interactions
+      WHERE guild_id=? AND user_id=? ORDER BY id DESC LIMIT -1 OFFSET ?)`).run(guildId, userId, PENDING_MAX_COUNT);
+    return true;
   });
-  if (entry.pendingInteractions.length > PENDING_MAX_COUNT) {
-    entry.pendingInteractions.splice(
-      0,
-      entry.pendingInteractions.length - PENDING_MAX_COUNT,
-    );
-  }
-  entry.updatedAt = Date.now();
-  data[guildId][userId] = entry;
-  save();
-  return true;
 }
 
 function getPendingInteractions(guildId, userId) {
@@ -157,20 +121,17 @@ function getPendingInteractions(guildId, userId) {
 
 function clearPending(guildId, userId) {
   if (!guildId || !userId) return;
-  const data = load();
-  const entry = data[guildId]?.[userId];
-  if (!entry) return;
-  entry.pendingInteractions = [];
-  entry.lastExtractedAt = Date.now();
-  entry.updatedAt = Date.now();
-  save();
+  withTransaction(() => {
+    statement("DELETE FROM pending_interactions WHERE guild_id=? AND user_id=?").run(guildId, userId);
+    const now = Date.now();
+    statement(`UPDATE user_profiles SET body=json_set(body,'$.lastExtractedAt',?,'$.updatedAt',?)
+      WHERE guild_id=? AND user_id=?`).run(now, now, guildId, userId);
+  });
 }
 
-function getUserProfile(guildId, userId) {
-  if (!memoryPrefs.allowed(guildId, userId)) return null;
-  if (!guildId || !userId) return null;
-  const data = load();
-  return data[guildId]?.[userId] ?? null;
+function getUserProfile(guildId, userId, options) {
+  if (!guildId || !userId || !memoryPrefs.allowed(guildId, userId)) return null;
+  return readUser(guildId, userId, options);
 }
 
 // Evidence items are { messageId, at, source } pointing at the Discord
@@ -406,10 +367,8 @@ function appendObservations(guildId, userId, displayName, observations) {
   if (!guildId || !userId) return;
   if (!Array.isArray(observations) || observations.length === 0) return;
 
-  const data = load();
-  if (!data[guildId]) data[guildId] = {};
 
-  const entry = data[guildId][userId] || makeEmptyEntry(displayName);
+  const entry = readUser(guildId, userId) || makeEmptyEntry(displayName);
 
   if (displayName) entry.name = sanitizeName(displayName);
 
@@ -445,15 +404,13 @@ function appendObservations(guildId, userId, displayName, observations) {
   entry.details = upsertDetails(baseDetails, observations, now);
 
   entry.updatedAt = now;
-  data[guildId][userId] = entry;
-  save();
+  writeUser(guildId, userId, entry);
 }
 
 function setConsolidatedProfile(guildId, userId, profileText) {
   if (!memoryPrefs.allowed(guildId, userId)) return false;
   if (!guildId || !userId) return;
-  const data = load();
-  const entry = data[guildId]?.[userId];
+  const entry = readUser(guildId, userId);
   if (!entry) return;
 
   // Newlines survive: the consolidated profile is field-per-line
@@ -470,7 +427,7 @@ function setConsolidatedProfile(guildId, userId, profileText) {
   entry.profileAt = Date.now();
   entry.observations = [];
   entry.updatedAt = Date.now();
-  save();
+  writeUser(guildId, userId, entry);
 }
 
 // What happens to observations after a consolidation. Without `offered`,
@@ -510,8 +467,7 @@ function freshObservations(observations) {
 function setProfileItems(guildId, userId, items, consumed = null) {
   if (!memoryPrefs.allowed(guildId, userId)) return false;
   if (!guildId || !userId) return;
-  const data = load();
-  const entry = data[guildId]?.[userId];
+  const entry = readUser(guildId, userId);
   if (!entry) return;
 
   const now = Date.now();
@@ -529,7 +485,7 @@ function setProfileItems(guildId, userId, items, consumed = null) {
   entry.profileAt = now;
   entry.observations = carryObservations(entry.observations, consumed);
   entry.updatedAt = now;
-  save();
+  writeUser(guildId, userId, entry);
 }
 
 // Aliases = what OTHER people in the guild call this person (綽號), learned
@@ -589,9 +545,7 @@ function denyAlias(guildId, userId, displayName, alias, meta = {}) {
   if (!guildId || !userId) return false;
   const clean = sanitizeAlias(alias);
   if (!clean) return false;
-  const data = load();
-  if (!data[guildId]) data[guildId] = {};
-  const entry = data[guildId][userId] || makeEmptyEntry(displayName);
+  const entry = readUser(guildId, userId) || makeEmptyEntry(displayName);
   const at = typeof meta.at === "number" && Number.isFinite(meta.at) ? meta.at : Date.now();
   const denials = (entry.aliasDenials || []).filter((d) => aliasKey(d.alias) !== aliasKey(clean));
   denials.push({ alias: clean, at, messageId: meta.messageId ? String(meta.messageId) : null });
@@ -600,19 +554,18 @@ function denyAlias(guildId, userId, displayName, alias, meta = {}) {
     entry.aliases = entry.aliases.filter((a) => aliasKey(a.alias) !== aliasKey(clean));
   }
   entry.updatedAt = Date.now();
-  data[guildId][userId] = entry;
-  save();
+  writeUser(guildId, userId, entry, { aliasesChanged: true });
   return true;
 }
 
 function allowAlias(guildId, userId, alias) {
   if (!memoryPrefs.allowed(guildId, userId)) return false;
-  const entry = guildId && userId ? load()[guildId]?.[userId] : null;
+  const entry = guildId && userId ? readUser(guildId, userId) : null;
   const clean = sanitizeAlias(alias);
   if (!entry || !clean || !isAliasDenied(entry, clean)) return false;
   entry.aliasDenials = entry.aliasDenials.filter((d) => aliasKey(d.alias) !== aliasKey(clean));
   entry.updatedAt = Date.now();
-  save();
+  writeUser(guildId, userId, entry);
   return true;
 }
 
@@ -627,11 +580,8 @@ function recordAliasEvidence(guildId, userId, displayName, alias, evidence) {
   const incoming = sanitizeAliasEvidence(evidence).filter(e => memoryPrefs.allowed(guildId, e.speakerId, e.at));
   if (!clean || incoming.length === 0) return false;
 
-  const data = load();
-  if (!data[guildId]) data[guildId] = {};
-  if (isAliasDenied(data[guildId][userId], clean)) return false;
-  const entry = data[guildId][userId] || makeEmptyEntry(displayName);
-  if (displayName && !data[guildId][userId]) entry.name = sanitizeName(displayName);
+  const entry = readUser(guildId, userId) || makeEmptyEntry(displayName);
+  if (isAliasDenied(entry, clean)) return false;
   const aliases = Array.isArray(entry.aliases) ? entry.aliases : [];
   const existing = aliases.find((a) => aliasKey(a.alias) === aliasKey(clean));
   const now = Date.now();
@@ -647,8 +597,7 @@ function recordAliasEvidence(guildId, userId, displayName, alias, evidence) {
   aliases.sort((a, b) => b.evidence.length - a.evidence.length || b.lastSeenAt - a.lastSeenAt);
   entry.aliases = aliases.slice(0, ALIAS_MAX_PER_USER);
   entry.updatedAt = now;
-  data[guildId][userId] = entry;
-  save();
+  writeUser(guildId, userId, entry, { aliasesChanged: true });
   return true;
 }
 
@@ -724,104 +673,65 @@ function buildUserProfileBlock(entry) {
 
 function deleteUserProfile(guildId, userId) {
   if (!guildId || !userId) return false;
-  const data = load();
-  if (!data[guildId]?.[userId]) return false;
-  delete data[guildId][userId];
-  if (Object.keys(data[guildId]).length === 0) delete data[guildId];
-  save();
-  return true;
+  return statement("DELETE FROM user_profiles WHERE guild_id=? AND user_id=?").run(guildId, userId).changes > 0;
 }
 
-// save() copies the previous file to .bak first, so right after an erasure
-// the .bak still holds what was just deleted. Overwrite it with the erased
-// state — a deletion the backup quietly undoes isn't a deletion.
-function scrubBackup() {
-  try {
-    fs.copyFileSync(STORE_PATH, BAK_PATH);
-  } catch (_) {
-    // nothing saved yet — no backup to scrub
-  }
+function removePendingBySource(guildId, userId) {
+  return statement(`DELETE FROM pending_interactions WHERE guild_id=?
+    AND id IN (SELECT interaction_id FROM pending_sources WHERE user_id=?)`).run(guildId, userId).changes;
 }
 
-// Erasure variant of deleteUserProfile's sibling data: this person as the
-// SPEAKER in other members' alias evidence (their user id is all it holds).
-// An alias that loses its evidence entirely goes with it.
 function removeAliasEvidenceBySpeaker(guildId, userId) {
   if (!guildId || !userId) return 0;
-  const guild = load()[guildId];
-  if (!guild) return 0;
-  let removed = 0;
-  for (const entry of Object.values(guild)) {
-    if (!Array.isArray(entry.aliases)) continue;
-    for (const a of entry.aliases) {
-      const before = (a.evidence || []).length;
-      a.evidence = (a.evidence || []).filter((ev) => ev.speakerId !== String(userId));
-      removed += before - a.evidence.length;
+  return withTransaction(() => {
+    const targets = statement("SELECT DISTINCT user_id FROM alias_evidence WHERE guild_id=? AND speaker_id=?")
+      .all(guildId, userId);
+    const removed = statement("DELETE FROM alias_evidence WHERE guild_id=? AND speaker_id=?").run(guildId, userId).changes;
+    for (const { user_id: target } of targets) {
+      const entry = readUser(guildId, target);
+      entry.aliases = entry.aliases.filter(alias => alias.evidence.length);
+      writeUser(guildId, target, entry, { aliasesChanged: true });
     }
-    entry.aliases = entry.aliases.filter((a) => a.evidence.length > 0);
-  }
-  if (removed > 0) save();
-  return removed;
+    return removed;
+  });
 }
 
 function deleteGuildUserProfiles(guildId) {
-  if (!guildId) return 0;
-  const data = load();
-  const count = Object.keys(data[guildId] || {}).length;
-  if (!(guildId in data)) return 0;
-  delete data[guildId];
-  save();
-  return count;
+  return guildId ? statement("DELETE FROM user_profiles WHERE guild_id=?").run(guildId).changes : 0;
 }
 
 function listGuildIds() {
-  return Object.keys(load());
+  return statement("SELECT DISTINCT guild_id FROM user_profiles").all().map(row => row.guild_id);
 }
 
 function hasGuildProfiles(guildId) {
-  if (!guildId) return false;
-  return Object.keys(load()[guildId] || {}).length > 0;
+  return Boolean(guildId && statement("SELECT 1 FROM user_profiles WHERE guild_id=? LIMIT 1").get(guildId));
 }
 
-function listUserProfiles(guildId) {
+function listUserProfiles(guildId, options) {
   if (!guildId) return [];
-  const data = load();
-  const entries = data[guildId] || {};
-  return Object.entries(entries).filter(([id]) => memoryPrefs.allowed(guildId, id)).map(([userId, entry]) => ({
-    userId,
-    ...entry,
-  }));
+  return statement("SELECT user_id FROM user_profiles WHERE guild_id=?").all(guildId)
+    .filter(row => memoryPrefs.allowed(guildId, row.user_id))
+    .map(({ user_id: userId }) => ({ userId, ...readUser(guildId, userId, options) }));
 }
 
-// Users whose pending backlog reached minCount, across all guilds — feed for
-// the scheduled backlog sweep, so passively-scooped users don't wait forever
-// for their own next @mention to trigger extraction.
 function listPendingBacklog(minCount = 1) {
-  const data = load();
-  const out = [];
-  for (const [guildId, users] of Object.entries(data)) {
-    for (const [userId, entry] of Object.entries(users)) {
-      const pending = entry?.pendingInteractions ?? [];
-      if (pending.length < minCount) continue;
-      out.push({
-        guildId,
-        userId,
-        name: entry.name || null,
-        pendingCount: pending.length,
-        lastPendingAt: pending[pending.length - 1]?.at ?? 0,
-        lastExtractedAt: entry.lastExtractedAt ?? 0,
-      });
-    }
-  }
-  return out;
+  return statement(`SELECT p.guild_id AS guildId,p.user_id AS userId,json_extract(u.body,'$.name') AS name,
+      count(*) AS pendingCount,coalesce(json_extract(u.body,'$.lastExtractedAt'),0) AS lastExtractedAt,
+      max(p.id) AS lastId
+    FROM pending_interactions p JOIN user_profiles u USING(guild_id,user_id)
+    GROUP BY p.guild_id,p.user_id HAVING count(*)>=?`).all(minCount)
+    .map(({ lastId, ...row }) => ({
+      ...row, lastPendingAt: statement("SELECT json_extract(body,'$.at') AS at FROM pending_interactions WHERE id=?")
+        .get(lastId).at ?? 0,
+    }));
 }
 
-function flush() {
-  save();
-}
-
+// Compatibility hooks. SQLite writes through and never makes JSON backups.
+function flush() {}
+function scrubBackup() {}
 function resetCacheForTests() {
-  cache = {};
+  if (process.env.XIBAO_DB_PATH === ":memory:") statement("DELETE FROM user_profiles").run();
 }
 
 module.exports = {
@@ -877,6 +787,7 @@ module.exports = {
   appendObservations,
   setConsolidatedProfile,
   deleteUserProfile,
+  removePendingBySource,
   removeAliasEvidenceBySpeaker,
   deleteGuildUserProfiles,
   listGuildIds,

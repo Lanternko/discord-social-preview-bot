@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+process.env.XIBAO_DB_PATH = ":memory:";
 // Routing smoke test — covers the platform-payload-builder conditional matrix
 // that pure-function smoke can't reach. Mocks the probe layer so we can
 // test buildThreadsPayload / buildBahamutPayload / buildInstagramPayload etc.

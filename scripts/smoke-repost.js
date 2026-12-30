@@ -2,6 +2,10 @@
 // 海巡警察：貼文比對、開罰條件、頻道可見範圍、保存期限與刪除。
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const path = require("node:path");
+const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "repost-"));
+process.env.XIBAO_DB_PATH = path.join(dir, "xibao.sqlite");
+const { statement, closeDatabase } = require("../src/storage/database");
 const { ChannelType, PermissionsBitField } = require("discord.js");
 
 process.env.DISCORD_TOKEN ||= "smoke-dummy";
@@ -211,7 +215,15 @@ async function testVisibility() {
 }
 
 async function testData() {
-  const onDisk = () => JSON.parse(fs.readFileSync(store.STORE_PATH, "utf8"));
+  const onDisk = () => {
+    const data = {};
+    for (const row of statement("SELECT * FROM repost_settings").all()) data[row.guild_id] = row.enabled ? {} : false;
+    for (const { guild_id, post_key, ...item } of statement(`SELECT guild_id,post_key,message_id m,
+      channel_id c,user_id u,at t FROM repost_sightings ORDER BY at`).all()) {
+      (data[guild_id][post_key] ??= []).push(item);
+    }
+    return data;
+  };
   const g = freshGuild();
   await policeReposts(post(g, "a", "pub", HOUR), [URL_A]);
   await policeReposts(post(g, "b", "pub"), [URL_A]);
@@ -256,18 +268,16 @@ async function testCommand() {
   assert.match(await run("off"), /需要「管理伺服器」/);
   assert.equal(store.isRepostPoliceOn(guildId), true);
   await run("on", [ManageGuild]);
-  store.resetCacheForTests();
+  closeDatabase();
   assert.equal(store.isRepostPoliceOn(guildId), true, "survives a restart");
   assert.match(await run(null), /海巡警察：開啟/);
   store.recordSightings(guildId, ["x:1"], { messageId: "m", channelId: "c", userId: "u", at: NOW });
   await run("off", [ManageGuild]);
-  assert.equal(JSON.parse(fs.readFileSync(store.STORE_PATH, "utf8"))[guildId], false, "off retains only the disabled setting");
+  assert.equal(store.isRepostPoliceOn(guildId), false);
+  assert.equal(statement("SELECT count(*) n FROM repost_sightings WHERE guild_id=?").get(guildId).n, 0);
 }
 
 async function main() {
-  const files = [store.STORE_PATH, prefs.STORE_PATH];
-  const saved = files.map((f) => (fs.existsSync(f) ? fs.readFileSync(f) : null));
-  fs.rmSync(store.STORE_PATH, { force: true });
   try {
     testKeys();
     await testTickets();
@@ -276,7 +286,8 @@ async function main() {
     await testCommand();
     console.log("Repost police checks passed");
   } finally {
-    files.forEach((f, i) => (saved[i] ? fs.writeFileSync(f, saved[i]) : fs.rmSync(f, { force: true })));
+    closeDatabase();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 

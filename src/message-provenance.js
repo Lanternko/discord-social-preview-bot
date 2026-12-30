@@ -14,7 +14,8 @@ const memoryPrefs = require("./memory-preferences");
 // (PROVENANCE_TTL_MS) and are erased with the guild / member like the other
 // stores (data-erasure.js).
 
-const fs = require("fs");
+const { statement, withTransaction } = require("./storage/database");
+const { readProvenance, insertProvenance } = require("./storage/provenance");
 const path = require("path");
 
 const PROVENANCE_STORE_PATH = path.join(
@@ -33,45 +34,14 @@ const BLOCK_BUDGET = 2400;
 // "reply to 西寶's answer, which replied to someone, who replied to the recap".
 const MAX_REPLY_HOPS = 3;
 
-let cache = null;
-
 // Cut by code points so an emoji is never split in half.
 function clip(text, max) {
   const chars = Array.from(text);
   return chars.length <= max ? text : `${chars.slice(0, max - 1).join("")}…`;
 }
 
-function load() {
-  if (cache !== null) return cache;
-  try {
-    const parsed = JSON.parse(fs.readFileSync(PROVENANCE_STORE_PATH, "utf8"));
-    cache = parsed && typeof parsed === "object" ? parsed : {};
-  } catch (err) {
-    if (err.code !== "ENOENT") {
-      console.warn(`[provenance] failed to read ${PROVENANCE_STORE_PATH}: ${err.message}`);
-    }
-    cache = {};
-  }
-  return cache;
-}
-
-function save() {
-  fs.mkdirSync(path.dirname(PROVENANCE_STORE_PATH), { recursive: true });
-  const tmp = PROVENANCE_STORE_PATH + ".tmp";
-  fs.writeFileSync(tmp, JSON.stringify(cache ?? {}, null, 2));
-  fs.renameSync(tmp, PROVENANCE_STORE_PATH);
-}
-
-function prune(store, now) {
-  for (const [id, entry] of Object.entries(store)) {
-    if (!entry || now - (entry.createdAt || 0) > PROVENANCE_TTL_MS) delete store[id];
-  }
-  const ids = Object.keys(store);
-  if (ids.length <= PROVENANCE_MAX_ENTRIES) return;
-  ids
-    .sort((a, b) => (store[a].createdAt || 0) - (store[b].createdAt || 0))
-    .slice(0, ids.length - PROVENANCE_MAX_ENTRIES)
-    .forEach((id) => delete store[id]);
+function pruneExpiredProvenance(now = Date.now()) {
+  return statement("DELETE FROM provenance WHERE created_at<?").run(now - PROVENANCE_TTL_MS).changes;
 }
 
 function cleanSource(source) {
@@ -91,11 +61,14 @@ function recordProvenance(messageId, { guildId, channelId, kind, sources = [] } 
   if (!messageId || !guildId) return false;
   const cleaned = sources.map(cleanSource).filter(s => s && s.authorIds.every(id => memoryPrefs.allowed(guildId, id)));
   if (cleaned.length === 0) return false;
-  const store = load();
-  store[messageId] = { guildId, channelId: channelId || null, kind: kind || "排程訊息", createdAt: now, sources: cleaned };
-  prune(store, now);
   try {
-    save();
+    withTransaction(() => {
+      insertProvenance(messageId, { guildId, channelId, kind: kind || "排程訊息", createdAt: now, sources: cleaned });
+      pruneExpiredProvenance(now);
+      statement(`DELETE FROM provenance WHERE message_id IN
+        (SELECT message_id FROM provenance ORDER BY created_at DESC,rowid DESC LIMIT -1 OFFSET ?)`)
+        .run(PROVENANCE_MAX_ENTRIES);
+    });
   } catch (err) {
     console.warn(`[provenance] save failed: ${err.message}`);
     return false;
@@ -105,7 +78,7 @@ function recordProvenance(messageId, { guildId, channelId, kind, sources = [] } 
 
 function getProvenance(messageId, now = Date.now()) {
   if (!messageId) return null;
-  const entry = load()[messageId];
+  const entry = readProvenance(messageId);
   if (!entry || now - (entry.createdAt || 0) > PROVENANCE_TTL_MS) return null;
   return entry;
 }
@@ -196,47 +169,32 @@ async function findReplyProvenance(referenced, options = {}) {
 }
 
 function listGuildIds() {
-  return [...new Set(Object.values(load()).map((e) => e.guildId).filter(Boolean))];
+  return statement("SELECT DISTINCT guild_id FROM provenance").all().map(row => row.guild_id);
 }
 
 function deleteGuildProvenance(guildId) {
-  const store = load();
-  let n = 0;
-  for (const [id, entry] of Object.entries(store)) {
-    if (entry.guildId === guildId) {
-      delete store[id];
-      n++;
-    }
-  }
-  if (n) save();
-  return n;
+  return statement("DELETE FROM provenance WHERE guild_id=?").run(guildId).changes;
 }
 
-// Drops the member's quoted lines; a recap source mixes several people's
-// lines, so any source carrying theirs goes whole.
 function deleteUserProvenance(guildId, userId) {
   if (!guildId || !userId) return 0;
-  const store = load();
-  let n = 0;
-  for (const [id, entry] of Object.entries(store)) {
-    if (entry.guildId !== guildId) continue;
-    const kept = entry.sources.filter((s) => !(s.authorIds || []).includes(userId));
-    n += entry.sources.length - kept.length;
-    if (kept.length === 0) delete store[id];
-    else entry.sources = kept;
-  }
-  if (n) save();
-  return n;
+  return withTransaction(() => {
+    const { changes } = statement(`DELETE FROM provenance_sources
+      WHERE message_id IN (SELECT message_id FROM provenance WHERE guild_id=?)
+      AND id IN (SELECT source_id FROM provenance_authors WHERE user_id=?)`).run(guildId, userId);
+    if (changes) statement(`DELETE FROM provenance WHERE guild_id=? AND NOT EXISTS
+      (SELECT 1 FROM provenance_sources s WHERE s.message_id=provenance.message_id)`).run(guildId);
+    return changes;
+  });
 }
 
-function resetCacheForTests() {
-  cache = null;
-}
+function resetCacheForTests() {}
 
 module.exports = {
   PROVENANCE_STORE_PATH,
   PROVENANCE_TTL_MS,
   recordProvenance,
+  pruneExpiredProvenance,
   getProvenance,
   buildProvenanceBlock,
   findReplyProvenance,

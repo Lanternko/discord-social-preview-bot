@@ -4,6 +4,14 @@
 
 `node scripts/check-docs.js` 獨立檢查文件連結與架構索引，CI 也會執行。
 
+## SQLite 儲存及離線遷移
+
+`npm run test:sqlite` 使用合成的七份 JSON、臨時資料目錄及獨立 SQLite 檔案，驗證預演、匯入、重啟、停用名單、配對與來源索引。測試用 SQLite 觸發器注入刪除錯誤並比較完整資料列，再檢查巢狀回滾、提交後快取清除、每頻道上限與過期清理。其他煙霧測試使用 `:memory:` 或臨時資料庫。
+
+[遷移工具](../scripts/migrate-to-sqlite.js) 支援 `--data-dir 目錄`、`--dry-run`、`--verify`。沒有指定目錄時讀取專案的 `data/`，輸出採用程序的 `XIBAO_DB_PATH` 或預設路徑。指定目錄時輸出固定為該目錄下的 `xibao.sqlite`。工具不讀取 `.env`。測試的 `--force` 只略過 Bot 行程檢查，仍拒絕重複匯入或覆蓋已有資料的資料庫。詳見[部署流程](deploy.md#離線遷移至-sqlite)。
+
+[個人檔案重整](../scripts/redistill-profiles.js)與[群組摘要重整](../scripts/redistill-guild-profiles.js)透過 SQLite 列舉伺服器。重整會使用模型，與資料移轉分開執行。
+
 ## 記憶功能
 
 `npm run test:memory` 在臨時目錄用合成訊息測試刪除、停用、重啟、事件、撤權與語意門檻。要測試真實本機模型，在 `npm ci` 後執行 `npm run memory:setup`，再執行 `TEST_MEMORY_MODEL=true npm run test:memory`。模型存放在 node_modules 的快取中，每次重裝相依套件後需重跑設定。校驗值與固定版本見 [setup-memory-model.js](../scripts/setup-memory-model.js)。
@@ -18,6 +26,7 @@ npm run test:circuit # scripts/smoke-ai-circuit.js
 npm run test:voice   # scripts/smoke-voice.js
 npm run test:browser # scripts/smoke-browser-pool.js
 npm run test:persona # scripts/eval-persona.js
+npm run test:sqlite  # scripts/smoke-sqlite.js
 npm run test:skills  # scripts/smoke-skills.js
 npm run test:translation # scripts/smoke-translation.js
 npm run test:repost  # scripts/smoke-repost.js

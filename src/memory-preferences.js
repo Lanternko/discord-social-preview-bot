@@ -1,42 +1,18 @@
 // Zero means disabled. After re-enabling, never ingest a backfill from the
 // disabled interval. The cutoff is also used for delayed gateway events.
-const fs = require("node:fs");
+const { statement, afterCommit } = require("./storage/database");
 const path = require("node:path");
 const STORE_PATH = path.join(__dirname, "../data/memory-preferences.json");
-let cache;
 const revisions = new Map();
 
-function load() {
-  if (cache) return cache;
-  try {
-    const data = JSON.parse(fs.readFileSync(STORE_PATH, "utf8"));
-    if (!data || Array.isArray(data) || typeof data !== "object" ||
-        Object.values(data).some(group => !group || typeof group !== "object" || Array.isArray(group) ||
-          Object.values(group).some(v => !Number.isSafeInteger(v) || v < 0))) throw Error("Invalid memory preferences");
-    cache = data;
-  } catch (err) {
-    // Never interpret unreadable choices as consent.
-    if (err.code !== "ENOENT") throw err;
-    cache = {};
-  }
-  return cache;
-}
-
-function save(data, guildId) {
-  fs.mkdirSync(path.dirname(STORE_PATH), { recursive: true });
-  const tmp = STORE_PATH + ".tmp";
-  fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 });
-  fs.renameSync(tmp, STORE_PATH);
-  cache = data;
-  invalidate(guildId);
-}
-
 function revision(guildId) { return revisions.get(guildId) || 0; }
-function invalidate(guildId) { revisions.set(guildId, revision(guildId) + 1); }
+function invalidate(guildId) {
+  afterCommit(() => revisions.set(guildId, revision(guildId) + 1));
+}
 
 function allowed(guildId, userId, at = Date.now()) {
   if (!guildId || !userId) return true;
-  const since = load()[guildId]?.[userId];
+  const since = statement("SELECT since FROM memory_preferences WHERE guild_id=? AND user_id=?").get(guildId, userId)?.since;
   return since === undefined || (since > 0 && at >= since);
 }
 
@@ -53,17 +29,19 @@ function canUseMessage(message, guildId = message?.guildId) {
 function setEnabled(guildId, userId, enabled) {
   if (!guildId || !userId) throw Error("Missing memory preference owner");
   if (allowed(guildId, userId) === enabled) return;
-  const data = load();
-  save({ ...data, [guildId]: { ...data[guildId], [userId]: enabled ? Date.now() : 0 } }, guildId);
+  statement(`INSERT INTO memory_preferences VALUES (?,?,?) ON CONFLICT(guild_id,user_id)
+    DO UPDATE SET since=excluded.since`).run(guildId, userId, enabled ? Date.now() : 0);
+  invalidate(guildId);
 }
 
 function deleteGuild(guildId) {
-  const data = { ...load() };
-  if (!Object.hasOwn(data, guildId)) return false;
-  delete data[guildId];
-  save(data, guildId);
+  if (!statement("DELETE FROM memory_preferences WHERE guild_id=?").run(guildId).changes) return false;
+  invalidate(guildId);
   return true;
 }
 
-module.exports = { STORE_PATH, allowed, canUseMessage, setEnabled, revision, invalidate,
-  listGuildIds: () => Object.keys(load()), deleteGuild };
+function listGuildIds() {
+  return statement("SELECT DISTINCT guild_id FROM memory_preferences").all().map(row => row.guild_id);
+}
+
+module.exports = { STORE_PATH, allowed, canUseMessage, setEnabled, revision, invalidate, listGuildIds, deleteGuild };

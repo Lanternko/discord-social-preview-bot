@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+process.env.XIBAO_DB_PATH = ":memory:";
 // Offline smoke for reels as real videos (src/social-video.js, src/video.js) and
 // 西寶 watching a replied-to video (src/ai/video-context.js, src/ai/chain.js).
 // yt-dlp, ffmpeg and every API are faked.

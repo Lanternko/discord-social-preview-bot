@@ -12,11 +12,13 @@ CommonJS modules under `src/`. Entry point is [src/index.js](../src/index.js); e
 
 ## 執行時行為
 
+- **儲存** — Node 24 內建 `node:sqlite`，每個程序使用同一個延遲開啟的連線和預備陳述式。資料庫預設為 `data/xibao.sqlite`。Bot 登入前檢查結構版本與遷移狀態，關閉前釋放連線。高頻資料與成員刪除共用同步交易，巢狀呼叫用 savepoint。低頻伺服器設定沿用 JSON。初次升級見[離線遷移](deploy.md#離線遷移至-sqlite)。
+
 - **Guild welcome** — [guild-welcome.js](../src/guild-welcome.js): on `guildCreate` 西寶 posts a fixed self-intro (system channel, else top-most text channel she can post in). Fixed text, not an AI call — must work with the chain dead and must not spend the new guild's quota. Grep `[welcome]`.
 - **Presence** — [presence.js](../src/presence.js): 西寶's custom status 「正在陪 N 個伺服器聊天」. Set on ready + `shardReady`, re-applied every 10 min, and debounced (30 s) on `guildCreate`/`guildDelete` to stay under the presence rate limit. Grep `[presence]`.
 - **語音** — [voice-reply.js](../src/voice-reply.js) 保留 `/voice`，預設只回升級休眠提示。開啟 `VOICE_ENABLED` 才載入 [voice-provider](../src/voice-provider.js)，生成繁中逐字稿及日文台詞，必要時修稿，再經 [tts-client](../src/tts-client.js) 和 [voice-message](../src/voice-message.js) 送出。語音維持獨立人格，不寫聊天記憶。
 - **瀏覽器** — 頁面探測和圖卡共用 [browser-pool](../src/browser-pool.js) 的 Chromium。每次工作新建並關閉獨立的 BrowserContext，圖卡維持離線。瀏覽器斷線後由下一次工作重建，閒置自動關閉。
-- **Message provenance** — [message-provenance.js](../src/message-provenance.js): pointer from each scheduled post (daily recap / bedtime story + its chat ingredients / its quiz) to what it was written from, as short snapshots in `data/message-provenance.json` (7-day TTL). The scheduler records it after sending; when an `@西寶` reply chain (up to 3 hops) leads back to such a post, `generateAIReply` injects the sources ranked by overlap with the reply, so she answers from the originals instead of from her own summary. A source that is itself a post with provenance (recap → quiz → story) is followed one hop. Erased with the guild / member (data-erasure.js). Grep `[provenance]`.
+- **Message provenance** — [message-provenance.js](../src/message-provenance.js): pointer from each scheduled post (daily recap / bedtime story + its chat ingredients / its quiz) to what it was written from, as short snapshots in `provenance` and `provenance_sources` (7-day TTL). The scheduler records it after sending; when an `@西寶` reply chain (up to 3 hops) leads back to such a post, `generateAIReply` injects the sources ranked by overlap with the reply, so she answers from the originals instead of from her own summary. A source that is itself a post with provenance (recap → quiz → story) is followed one hop. Erased with the guild / member (data-erasure.js). Grep `[provenance]`.
 
 - 記憶開關與共同事件 → [memory-commands.js](../src/memory-commands.js)、[memory-preferences.js](../src/memory-preferences.js)。跨頻道檢查見 [memory-access.js](../src/memory-access.js)，本機近義檢索見 [semantic-search.js](../src/ai/semantic-search.js)。
 - **Repost backfill** — [repost-backfill.js](../src/repost-backfill.js)：依請求檔一次性回溯指定頻道七天內的歷史貼文連結並寫入海巡紀錄，沿用頻道權限與 opt-out 檢查。Grep `[repost-history]`。
@@ -27,6 +29,7 @@ CommonJS modules under `src/`. Entry point is [src/index.js](../src/index.js); e
 
 | 任務 | 模組 |
 |---|---|
+| SQLite | [連線與交易](../src/storage/database.js)、[結構版本](../src/storage/schema.js)、[問答與事件](../src/storage/history.js)、[檔案與待整理資料](../src/storage/profiles.js)、[排程來源](../src/storage/provenance.js) |
 | 啟動、設定與指令 | [index](../src/index.js)、[config](../src/config.js)、[commands](../src/commands.js)、[presence](../src/presence.js)、[guild-welcome](../src/guild-welcome.js)、[utils](../src/utils.js)、[typing](../src/typing.js)、[system-text](../src/system-text.js)、[language-store](../src/language-store.js) |
 | 網址解析、預覽與防雷 | [url-routing](../src/url-routing.js)、[preview](../src/preview.js)、[spoiler-preview](../src/spoiler-preview.js)、[discord-io](../src/discord-io.js)、[native-embed](../src/native-embed.js)、[embeds](../src/embeds.js)、[viewer-cards](../src/viewer-cards.js)、[og-fallback](../src/og-fallback.js)、[embed-video-check](../src/embed-video-check.js)、[video](../src/video.js)、[social-video](../src/social-video.js)、[image-attachment](../src/image-attachment.js)、[panorama](../src/panorama.js)、[html-text](../src/html-text.js)、[reaction-delete](../src/reaction-delete.js) |
 | 海巡警察（重複貼文） | [repost-police](../src/repost-police.js)、[repost-store](../src/repost-store.js)、[repost-backfill](../src/repost-backfill.js) |
