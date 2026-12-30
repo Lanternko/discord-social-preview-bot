@@ -5,6 +5,28 @@ const path = require("node:path");
 
 process.env.DISCORD_TOKEN = process.env.DISCORD_TOKEN || "smoke-dummy";
 
+// Exercise the shipped default in a clean module graph, before any helper
+// imports intentionally load the active provider.
+const env = { ...process.env };
+delete env.VOICE_ENABLED;
+require("node:child_process").execFileSync(process.execPath, ["-e", `
+  const assert = require("node:assert/strict");
+  const { handleVoiceCommand } = require("./src/voice-reply");
+  const touched = () => assert.fail("sleeping voice touched provider");
+  let replies = 0;
+  handleVoiceCommand({ reply: async ({ content }) => {
+    replies++;
+    assert.match(content, /日文語音.*升級/);
+  } }, {}, { generateAIReply: touched, synthesize: touched, warmup: touched,
+    voiceProvider: { handleVoiceCommand: touched } }).then(() => {
+    assert.equal(replies, 1);
+    for (const name of ["voice-provider", "ai/chain", "tts-client", "voice-message"]) {
+      assert.equal(require.cache[require.resolve("./src/" + name)], undefined);
+    }
+  });
+`], { env, cwd: path.resolve(__dirname, "..") });
+process.env.VOICE_ENABLED = "true";
+
 const {
   VOICE_PERSONA,
   VOICE_REPAIR_PERSONA,

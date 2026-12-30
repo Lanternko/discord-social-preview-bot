@@ -19,18 +19,19 @@ DeepSeek is selected per guild, then Kimi (when enabled) and the shared fallback
    - A guild with its own `/ai-key` pays with it on every tier, 入門 included (no daily limit).
    - **Rejected guild key (401/402/403) → demoted to 入門.** `trackGuildKey` marks it in `data/guild-api-keys.json` (`rejectedAt`); `getTierConfig` then returns brief budgets (`demotedFrom` = stored tier) and the chain uses owner flash + daily limit. The stored tier is untouched. After `KEY_RECHECK_MS` (6 h) the key gets one real call again — success restores the tier, so a top-up heals itself; `/ai-key set` clears it at once. The channel gets a one-time `-#` notice. Grep `[ai-key]`.
    - The circuit breaker keys guild-key entries by `circuitKey` (`…:guild:<guildId>`), not by label — they all share one label, and keying on it let one dead key cool down every other guild's working key.
-3. `kimi:<KIMI_MODEL>` — second-choice provider; removed entirely when `KIMI_ENABLED=false`.
-4. `groq:llama-3.3-70b-versatile` — fast backup, 100k tokens/day free.
-5. `groq:llama-3.1-8b-instant` — Groq-internal fallback, 500k tokens/day free, lower quality.
-6. `gemini:gemini-2.0-flash` — last resort, has billing trap history (see below).
+3. 所有聊天方案先以 `DEEPSEEK_CHAT_REASONING_EFFORT`（預設 `low`）呼叫，再由同模型、同金鑰的 `:direct` 關閉思考並把額外預算清零。金鑰被拒就略過該金鑰的重試。這兩層共用一次回覆額度。
+4. 其後依設定接 Kimi、OpenAI、Groq 和 Gemini。尖峰時段的順序調整見下文。
+
+背景別名與觀察萃取用 `MEMORY_PROVIDER_CHAIN`。Luna 固定傳 `none`（`gpt-5-nano` 傳 `minimal`）且額外推理預算為 0，獨立於聊天用的 `OPENAI_REASONING_EFFORT`。後備 DeepSeek 直接停用思考。
 
 ### GLM 鏈頭（`GLM_ENABLED`，預設關）
 
-開啟後 `glm:<GLM_MODEL>`（Vercel AI Gateway，走 `callOpenAI` 帶 baseUrl/key 覆寫）排在 **owner 付費**的鏈頭：白名單（標準/精細）與入門免費 guild 變成 `glm → deepseek → kimi → fallback`。自帶 `/ai-key` 的 guild 不受影響（他們選的是 DeepSeek）。GLM 是 flat-rate，尖峰降級只移 DeepSeek，GLM 照樣在最前面。module-level 的 `AI_PROVIDER_CHAIN`（早安問候等排程）也以 GLM 開頭；recap / story 鏈不動。
+開啟後 `glm:<GLM_MODEL>`（Vercel AI Gateway，走 `callOpenAI` 帶 baseUrl/key 覆寫）排在 **owner 付費**的鏈頭：白名單（標準/精細）與入門免費 guild 變成 `glm → deepseek → deepseek:direct → kimi → fallback`。自帶 `/ai-key` 的 guild 不受影響（他們選的是 DeepSeek）。GLM 是 flat-rate，尖峰降級只移 DeepSeek，GLM 照樣在最前面。module-level 的 `AI_PROVIDER_CHAIN`（早安問候等排程）也以 GLM 開頭；recap / story 鏈不動。
 
 - **為什麼**：2026-09-27 從 `data/ai-turn-log.json` 抽 20 題 prod 真實對話重播（同 persona、同前文），使用者盲投 GLM 11、deepseek-flash 3、平手 4。flash 冒簡體字、把 emoji 語法寫壞；GLM 的缺點是偶爾替西寶捏造親身經歷。
 - **`GLM_TIMEOUT_MS` 12 s**（比 DeepSeek 的 40 s 短很多）：盲測裡 GLM 也會 25 s 逾時，卡住時要快點交給 DeepSeek。逾時第一次只記 strike，連兩次才冷卻 60 s。
-- **`GLM_HEDGE_MS` 6 s 對沖**：GLM 6 秒還沒回，就同時打鏈上的下一層（DeepSeek），誰先回 ok 就用誰；輸的那個照樣跑完並記進 circuit breaker。兩個都失敗就從下一層之後繼續。下一層正在冷卻就不對沖。GLM 慢是 gateway 抖動（2026-12-07：帶群組上下文 p90 9 s、14% 撞 12 s 逾時），等下去只是讓人白等。約一成呼叫會多花一次 DeepSeek。設 0 關閉。grep `[ai] hedge`。
+- `GLM_REASONING_EFFORT` 預設 `low`，`GLM_REASONING_HEADROOM` 預設 512，兩者都可獨立設定。
+- `GLM_HEDGE_MS` 預設 6 秒。屆時尚未回答就並行呼叫下一個可用的相鄰層，其中一個答案通過檢查就立刻取消另一個請求。主動取消不記失敗、不冷卻，兩邊都失敗才接續後面的備援。下一層冷卻時略過對沖。設 0 關閉，日誌查 `[ai] hedge`。
 - 付費走 Vercel 儲值額度，額度用完 gateway 回 402 → 歸類為 `auth`（冷卻 10 分鐘），鏈自動落到 DeepSeek。grep `glm:`。
 
 ### GLM 走哪個 Gateway 供應商（`GLM_PROVIDER_ORDER`，預設 `relace,gmicloud,pareto`）
@@ -110,12 +111,12 @@ DeepSeek 2026-08-21 開的那個實驗性 endpoint `deepseek-v4-flash-vision-exp
 
 ## Call shape
 
-- All providers use `withAbortTimeout()` for timeout + error handling.
-- DeepSeek V4 defaults to thinking mode. `/voice` and daily recaps explicitly use the regular `high` thinking policy with reasoning headroom; voice requests therefore retain the provider's long-tail latency risk.
+- 所有供應商透過 `withAbortTimeout()` 合併單層逾時和外部取消訊號。一般模型鏈共用 `AI_CHAIN_DEADLINE_MS`（預設 45 秒），到期停止後續嘗試。此時間從模型鏈啟動計算，未含取得 Discord 素材或影片轉錄。
+- 明確要求深入分析、詳細推導或逐步推理，以及聊天故事和啟用後的語音，DeepSeek 使用 `high`。聊天故事單層 60 秒，整鏈 90 秒。排程故事與每日回顧沿用各層的長逾時和推理設定。
 - DeepSeek + Groq share OpenAI-compatible format: `messages[]`, `Bearer` auth.
 - Gemini uses its own REST shape: `contents[]`, `?key=`.
-- Each provider call returns a result object: `{ ok: true, text }` on success, `{ ok: false, kind, ... }` on failure (`kind` ∈ `auth` / `rate_limit` / `timeout` / `network` / `server` / `queue_exceeded` / `empty` / `bad_request` / `unknown`). Helpers `ok(text)` / `fail(kind, extra)` in [providers.js](../src/ai/providers.js).
-- Any per-layer failure triggers the next layer — **bot never goes silent**.
+- Each provider call returns a result object: `{ ok: true, text }` on success, `{ ok: false, kind, ... }` on failure (`kind` ∈ `auth` / `rate_limit` / `timeout` / `network` / `server` / `queue_exceeded` / `empty` / `bad_request` / `aborted` / `unknown`). Helpers `ok(text)` / `fail(kind, extra)` in [providers.js](../src/ai/providers.js).
+- 一般失敗在剩餘時間內切到下一層。整鏈取消或到期回傳 `null`。
 
 ## 回顧失敗、HTTP 400 與餘額誤報
 
@@ -169,6 +170,8 @@ Log prefix: `[ai]`.
 - Simplified leak fixed: `[s2t] converted N char(s) label=<provider> chars=<字>` — [src/traditional.js](../src/traditional.js) rewrites leaked 簡體 in chat + scheduled posts (zh-TW guilds only) before the length cap and before memory, so 西寶 never sees her own 简体 next turn. Per character from [src/s2t-map.json](../src/s2t-map.json) (`node scripts/build-s2t-map.js` regenerates it from OpenCC): only chars with one safe 繁體 form; ambiguous ones (发 后 干 台 里) are left alone, emoji/sticker/URL/roster names are skipped. Every model leaks (~3% of replies, 2026-11-09 log), so this is a filter, not a provider choice. Wrong conversions → add the char to `KEEP` in the build script; a frequent ambiguous leak → `PREFER`.
 
 ## Short-term conversation memory
+
+系統前綴由人格、語言、代表範例與固定素材規則組成，接著放近期完整問答。熟悉度、群組摘要、人物檔案、即時群聊、細節、回想與引文都排在歷史之後、當前提問之前。歷史已有的西寶回覆依訊息 ID 從現場去重。直接引文和現場並行取得，多人模仿共用一次最多 100 則的頻道查詢，依作者分組，現場顯示量仍受方案限制。
 
 `aiConversationHistory: Map<channelId, { turns: Array<{role, content}>, lastActivity }>` holds per-channel rolling history.
 

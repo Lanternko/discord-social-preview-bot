@@ -61,6 +61,7 @@ const {
   DEEPSEEK_MODEL_FREE,
   DEEPSEEK_PREMIUM_GUILD_IDS,
   AI_FREE_DAILY_LIMIT,
+  VOICE_ENABLED,
 } = require("./config");
 
 const SERVER_COUNT_COMMAND = {
@@ -376,7 +377,7 @@ function buildHelpMessage() {
     "",
     "**大家都能用**",
     "- `/help`：顯示這份說明",
-    "- `/voice`：讓西寶用語音回答",
+    VOICE_ENABLED ? "- `/voice`：讓西寶用語音回答" : "- `/voice`：日文語音升級休眠中",
     "- `/memory show`、`guild`、`forget-me`：查看我記得你／這個群什麼，或叫我忘掉你",
     "- `/memory off` 清除並停用、`on` 啟用、`status` 查設定、`search` 私下搜尋、`event` 記下頻道共用事件",
     "- `/servers`：查看西寶加入的伺服器數量",

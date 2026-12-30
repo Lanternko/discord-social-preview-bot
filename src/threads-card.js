@@ -1,5 +1,5 @@
 // Standalone PNG renderer. The caller keeps the existing preview on failure.
-const { chromium } = require("playwright");
+const { withBrowserContext, closeBrowserPool } = require("./browser-pool");
 const sharp = require("sharp");
 const { readCapped } = require("./video");
 const {
@@ -13,7 +13,6 @@ const layouts = {
 };
 const MAX_BYTES = 5 * 1024 * 1024;
 const MAX_PIXELS = 16_000_000;
-const IDLE_MS = 15_000;
 
 function formatCount(value) {
   if (!Number.isSafeInteger(value) || value <= 0) return "";
@@ -206,34 +205,8 @@ function documentHtml(rows, assets, nowSec, layout) {
     ).join("")}</main></body></html>`;
 }
 
-let browserPromise;
-let idleTimer;
 let active = 0;
-
-function browserForCard() {
-  clearTimeout(idleTimer);
-  if (!browserPromise) {
-    const pending = chromium.launch({ timeout: CARD_TIMEOUT_MS }).then((browser) => {
-      browser.once("disconnected", () => {
-        if (browserPromise === pending) browserPromise = null;
-      });
-      return browser;
-    }).catch((error) => {
-      if (browserPromise === pending) browserPromise = null;
-      throw error;
-    });
-    browserPromise = pending;
-  }
-  return browserPromise;
-}
-
-async function closeThreadsCardBrowser() {
-  clearTimeout(idleTimer);
-  const pending = browserPromise;
-  browserPromise = null;
-  const browser = await pending;
-  await browser?.close();
-}
+const closeThreadsCardBrowser = closeBrowserPool;
 
 async function captureCard(context, html, width) {
   await context.route("**/*", (route) => route.abort());
@@ -297,32 +270,17 @@ function acquireSlot(signal) {
 function releaseSlot() {
   const next = waiters.values().next().value;
   if (next) return next(); // Hand off the existing slot.
-  if (--active === 0 && browserPromise) {
-    idleTimer = setTimeout(() => closeThreadsCardBrowser().catch(() => {}), IDLE_MS);
-    idleTimer.unref();
-  }
+  active--;
 }
 
 async function renderPng(metadata, { preset, nowSec, signal }) {
   const layout = layouts[preset];
   const rows = selectPosts(metadata);
-  const [browser, assets] = await Promise.all([browserForCard(), loadAvatars(rows, signal)]);
-  signal.throwIfAborted();
-  const context = await browser.newContext({
+  const assets = await loadAvatars(rows, signal);
+  return withBrowserContext({
     viewport: { width: layout.width, height: 800 }, deviceScaleFactor: layout.scale,
     serviceWorkers: "block", offline: true, javaScriptEnabled: false,
-  });
-  // Also close a context whose creation finished after the request expired.
-  const close = () => context.close().catch(() => {});
-  if (signal.aborted) return close();
-  signal.addEventListener("abort", close, { once: true });
-  try {
-    signal.throwIfAborted();
-    return await captureCard(context, documentHtml(rows, assets, nowSec, layout), layout.width);
-  } finally {
-    signal.removeEventListener("abort", close);
-    if (!signal.aborted) close();
-  }
+  }, context => captureCard(context, documentHtml(rows, assets, nowSec, layout), layout.width), { signal });
 }
 
 // Queue time, avatar downloads, browser startup, decode and capture share one

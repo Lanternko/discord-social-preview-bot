@@ -325,7 +325,11 @@ async function executeScheduledTask(schedule, client, options = {}) {
       turns,
       persona,
       maxTokens,
-      { screen: screenPersonaReply, failures },
+      {
+        screen: screenPersonaReply, failures,
+        // Long-form jobs have dedicated per-layer timeouts.
+        deadlineMs: taskType === "daily_recap" || taskType === "bedtime_story" ? 0 : undefined,
+      },
     );
 
     if (!result) {

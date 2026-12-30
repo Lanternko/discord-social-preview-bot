@@ -1,5 +1,3 @@
-const { chromium } = require("playwright");
-
 const PLAYWRIGHT_GOTO_TIMEOUT_MS = Number.parseInt(
   process.env.PLAYWRIGHT_GOTO_TIMEOUT_MS || "8000",
   10,
@@ -51,12 +49,12 @@ function trimText(text, limit) {
   return `${normalized.slice(0, limit - 1).trimEnd()}…`;
 }
 
-async function openPage(browser, url) {
-  const context = await browser.newContext({
-    userAgent:
-      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36",
-  });
+const contextOptions = {
+  userAgent:
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36",
+};
 
+async function openPage(context, url, cookies) {
   const hostname = new URL(url).hostname;
   if (PTT_HOSTS.has(hostname)) {
     await context.addCookies([
@@ -65,8 +63,10 @@ async function openPage(browser, url) {
     ]);
   }
 
-  if (process.env.PROBE_COOKIES) {
-    await context.addCookies(JSON.parse(process.env.PROBE_COOKIES));
+  if (cookies?.length) {
+    // Playwright validation failures can include the rejected cookie values.
+    try { await context.addCookies(cookies); }
+    catch { throw new Error("Could not apply probe session cookies"); }
   }
 
   const page = await context.newPage();
@@ -82,7 +82,7 @@ async function openPage(browser, url) {
     page.waitForTimeout(PLAYWRIGHT_META_WAIT_TIMEOUT_MS),
   ]).catch(() => null);
 
-  return { context, page };
+  return page;
 }
 
 async function readThreadsMetadata(page) {
@@ -459,46 +459,45 @@ async function readInstagramMetadata(page) {
   });
 }
 
-async function main() {
-  const url = process.argv[2];
+async function probePage(context, url, cookies) {
+  const hostname = new URL(url).hostname;
+  const page = await openPage(context, url, cookies);
+  let metadata;
 
-  if (!url) {
-    throw new Error("Missing URL");
+  if (THREADS_HOSTS.has(hostname)) {
+    metadata = await readThreadsMetadata(page);
+  } else if (BAHAMUT_HOSTS.has(hostname)) {
+    metadata = await readBahamutMetadata(page);
+  } else if (PTT_HOSTS.has(hostname)) {
+    metadata = await readPttMetadata(page);
+  } else if (INSTAGRAM_HOSTS.has(hostname)) {
+    metadata = await readInstagramMetadata(page);
+  } else {
+    throw new Error(`Unsupported probe host: ${hostname}`);
   }
 
-  const hostname = new URL(url).hostname;
-  const browser = await chromium.launch({ headless: true });
+  metadata.title = trimText(metadata.title, 256);
+  metadata.description = trimText(metadata.description, 4000);
+  // Discord's embed author is a single line; anything multi-line arrives
+  // as one run-on string. Collapse here so a site layout change can't
+  // smuggle a whole header block back into the preview.
+  metadata.author = trimText(
+    metadata.author ? metadata.author.replace(/\s+/g, " ") : null,
+    256,
+  );
+  return metadata;
+}
 
+async function main() {
+  const url = process.argv[2];
+  if (!url) throw new Error("Missing URL");
+  const cookies = process.env.PROBE_COOKIES ? JSON.parse(process.env.PROBE_COOKIES) : [];
+  const browser = await require("playwright").chromium.launch({ headless: true });
   try {
-    const { context, page } = await openPage(browser, url);
-
+    const context = await browser.newContext(contextOptions);
     try {
-      let metadata;
-
-      if (THREADS_HOSTS.has(hostname)) {
-        metadata = await readThreadsMetadata(page);
-      } else if (BAHAMUT_HOSTS.has(hostname)) {
-        metadata = await readBahamutMetadata(page);
-      } else if (PTT_HOSTS.has(hostname)) {
-        metadata = await readPttMetadata(page);
-      } else if (INSTAGRAM_HOSTS.has(hostname)) {
-        metadata = await readInstagramMetadata(page);
-      } else {
-        throw new Error(`Unsupported probe host: ${hostname}`);
-      }
-
-      metadata.title = trimText(metadata.title, 256);
-      metadata.description = trimText(metadata.description, 4000);
-          // Discord's embed author is a single line; anything multi-line arrives
-      // as one run-on string. Collapse here so a site layout change can't
-      // smuggle a whole header block back into the preview.
-      metadata.author = trimText(
-        metadata.author ? metadata.author.replace(/\s+/g, " ") : null,
-        256,
-      );
-      process.stdout.write(JSON.stringify(metadata));
+      process.stdout.write(JSON.stringify(await probePage(context, url, cookies)));
     } finally {
-      await page.close();
       await context.close();
     }
   } finally {
@@ -506,7 +505,8 @@ async function main() {
   }
 }
 
-main().catch((error) => {
+module.exports = { contextOptions, probePage };
+if (require.main === module) main().catch((error) => {
   console.error(error.message || String(error));
-  process.exit(1);
+  process.exitCode = 1;
 });

@@ -174,20 +174,23 @@ async function fetchUserSamples(channel, userId, beforeMessageId, botId, max = M
     console.warn(`[target-context] sample fetch failed: ${err.message}`);
     return [];
   }
-  const out = [];
-  for (const m of messages.values()) {
-    // newest-first
+  return samplesByAuthor(messages, channel, [userId], botId, max)[userId];
+}
+
+function samplesByAuthor(messages, channel, userIds, botId, max = MAX_SAMPLES) {
+  const groups = Object.fromEntries(userIds.map(id => [id, []]));
+  for (const m of messages?.values() ?? []) {
+    const id = m.author?.id;
+    if (!Object.hasOwn(groups, id) || groups[id].length >= max) continue;
     if (!memoryPrefs.canUseMessage(m, channel.guildId ?? m.guildId)) continue;
-    if (m.author?.id !== userId || m.author.bot || m.system || m.webhookId) continue;
+    if (m.author.bot || m.system || m.webhookId) continue;
     if (m.channelId && m.channelId !== channel.id) continue;
     if (botId && m.mentions?.users?.has?.(botId)) continue;
     const content = (m.content || "").replace(/\s+/g, " ").trim();
-    if (!content) continue;
-    out.push(content.slice(0, SAMPLE_MAX_LEN));
-    if (out.length >= max) break;
+    if (content) groups[id].push(content.slice(0, SAMPLE_MAX_LEN));
   }
-  out.reverse(); // chronological
-  return out;
+  for (const lines of Object.values(groups)) lines.reverse();
+  return groups;
 }
 
 // `targets` here are enriched with `.profile` by chain.js. `samplesByUser` maps
@@ -237,5 +240,6 @@ module.exports = {
   nameMatchCandidates,
   resolveTargets,
   fetchUserSamples,
+  samplesByAuthor,
   buildTargetContextBlock,
 };

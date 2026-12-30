@@ -85,7 +85,11 @@ module.exports = {
       minTokens: STORY_MIN_TOKENS,
       minReplyChars: STORY_MIN_REPLY_CHARS,
       postProcess: normalizeStoryOutput,
-      providerOptions: { deepSeek: { timeoutMs: STORY_CHAT_DEEPSEEK_TIMEOUT_MS } },
+      providerOptions: {
+        deadlineMs: STORY_CHAT_DEEPSEEK_TIMEOUT_MS + 30000,
+        deepSeek: { timeoutMs: STORY_CHAT_DEEPSEEK_TIMEOUT_MS, reasoningEffort: "high" },
+        glm: { reasoningEffort: "high" },
+      },
     };
   },
   STORY_MIN_TOKENS,

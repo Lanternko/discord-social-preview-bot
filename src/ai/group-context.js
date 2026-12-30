@@ -19,7 +19,7 @@ async function fetchGroupContext(channel, count, beforeMessageId, botUserId, opt
     // Overshoot the fetch a bit so bot/empty messages can be filtered out
     // without coming up short. Discord caps fetch at 100.
     messages = await channel.messages.fetch({
-      limit: Math.min(count + 5, 100),
+      limit: options.onSamples ? 100 : Math.min(count + 5, 100),
       before: beforeMessageId,
     });
   } catch (err) {
@@ -27,6 +27,7 @@ async function fetchGroupContext(channel, count, beforeMessageId, botUserId, opt
     return [];
   }
 
+  options.onSamples?.(messages);
   const formatted = [];
   // discord.js Collection iterates newest-first; filter, cap, then reverse to
   // chronological so the model reads them in the order they were sent.

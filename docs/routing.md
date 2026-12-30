@@ -199,7 +199,7 @@ Handler: [src/reaction-delete.js](../src/reaction-delete.js), wired as `messageR
 
 ## 路由修改前檢查
 
-[threads-probe.cjs](../src/threads-probe.cjs) 保持 CommonJS 子程序，避免 Chromium 阻塞 Gateway。修改對應路徑時檢查下列限制。
+[probe](../src/probe.js) 預設透過[共用瀏覽器池](../src/browser-pool.js) 呼叫 [threads-probe.cjs](../src/threads-probe.cjs) 的解析函式。每次探測獨立設定 Cookie 並關閉環境。CLI 和自訂子程序沿用同一解析器。修改對應路徑時檢查下列限制。
 
 - **Threads metadata is GraphQL-first, chromium-second.** [src/threads-graphql.js](../src/threads-graphql.js) decodes the shortcode to a numeric post id and POSTs `threads.com/api/graphql` — media counts and the direct mp4 URL come back as *fields*, so the DOM race that used to turn video posts into still covers can't happen, and it's ~4x faster (1.2s vs 5s). It returns null on any miss and probe.js falls back to the Playwright probe; the probe stays the safety net for walled posts. **`THREADS_GRAPHQL_DOC_ID` rots** — Meta rotates it, and when it does everything silently degrades to the slow path. Grep `[threads-gql] api error`.
 - **Threads routing order in `buildPreviewPayloads` is load-bearing.** The `if` ladder order determines which branch a mixed (image + video) post falls into — multi-image is checked before video, so a MIXED post stays a carousel gallery and carries a `videoAttachment` (discord-io downloads the mp4 and uploads it as a playable video below the gallery), rather than dropping to a bare video fixer. Hard-asserted by `scripts/routing-smoke.js` (MIXED case). Run `npm run test:routing` before merging any reorder.
