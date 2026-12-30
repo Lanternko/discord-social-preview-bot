@@ -127,7 +127,7 @@
 | `RECAP_GEMINI_TIMEOUT_MS` | `45000` | Daily-recap-only Gemini fallback timeout. The recap chain excludes Groq/Llama |
 | `AI_PERSONA` | built-in 西寶 persona | System instruction template — override to reshape personality. Placeholders `{SENTENCE_MIN}` / `{SENTENCE_MAX}` are replaced per AI plan |
 | `AI_SEMANTIC_SEARCH` | `true` | 已執行 `npm run memory:setup` 時使用本機多語模型，設為 false 僅用文字搜尋 |
-| `AI_MEMORY_CONTEXT_CHARS` | `6000` | 對話、印象、成員表、人物與近期群聊共用上限（UTF-16 單位）。歷史問答最多使用 55%。 |
+| `AI_MEMORY_CONTEXT_CHARS` | `6000` | 直接引文、群聊、短期問答、歷史命中、人物與摘要共用的 UTF-16 字元上限。分配順序見[記憶](memory.md#即時群聊與送出)。 |
 | `AI_MEMORY_RECALL_LIMIT` | `3` | 單次最多引用幾組舊問答，仍受方案輪數與字元上限約束 |
 | `AI_MEMORY_TTL_MS` | `1800000` | Inactivity before channel memory is evicted (30 min) |
 | `AI_TURN_LOG_RETENTION_DAYS` | `90` | Turns in `data/ai-turn-log.json` older than this are pruned (startup + daily). Stated in the privacy policy — change both together |

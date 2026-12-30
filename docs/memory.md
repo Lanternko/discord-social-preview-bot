@@ -6,7 +6,19 @@
 - `/memory event text:週六下午兩點車站集合` 只收明確提交的 1～240 字，沿用原頻道的紀錄上限及期限。討論串有自己的頻道 ID。詢問「之前的共同事件有哪些？」可回想；跨頻道請用 `/memory search query:集合 channel:#旅遊 events:true`。不推算成員的交友關係。
 - `/memory search` 預設只查本人個人問答，選 events 只查共同事件。指定單一文字或公告頻道時，查詢前和送出前都重新讀取頻道和成員權限，要求本人及 Bot 皆有查看頻道和讀歷史權限。討論串僅限在該串查。失敗時拒絕，結果僅本人可見。故事、排程回顧若跨頻道，只採用全員可讀且無個別拒絕讀取的來源。
 - [本機語意搜尋](../src/ai/semantic-search.js) 使用量化的 multilingual MiniLM。先按權限、範圍與過期時間篩選，文字搜尋沒命中才比較最新 24 筆以內的短片段。餘弦相似度至少 0.52 才補一筆，標為近似。忙碌、模型缺失或逾時（4.5 秒）就沿用文字檢索。無人際關係建模、額外生成呼叫或持久化向量。
-- 指定主題時省略無關近期輪次。私密搜尋不經生成模型，回傳最多 3 筆、1,800 字元，仍受主機更低上限限制。安裝及測試見[測試說明](scripts.md)。
+- 私密搜尋只列命中項目，不經生成模型，回傳最多 3 筆、1,800 字元，仍受主機更低上限限制。安裝及測試見[測試說明](scripts.md)。
+
+## 即時群聊與送出
+
+[即時視窗](../src/ai/chat/live-context.js)只看同頻道或同一討論串近 10 分鐘的訊息。入門最多 8 則，標準與精細最多 15 則。真人發言可以包含貼圖名與連結摘要。西寶的回覆必須能在短期問答中對到成功送出的 Discord 訊息 ID。重啟或淘汰後，未能核對來源的 Bot 聊天文字不會重新加入視窗。其他 Bot、系統通知、額度罐頭和純貼圖回覆不算問答。
+
+同頻道聊天先用訊息事件附帶的資料核對提問者與西寶的頻道查看、歷史讀取權限，缺資料才向 Discord 查詢。私人討論串另查兩者的成員資格。私人討論串與跨人長期回想在模型回覆後重新查驗權限。原發言者、問答成員及直接引用來源的記憶設定與啟用時間在本機檢查，無須逐人查詢現在的群組資格。引用西寶的回覆會沿用原問答來源。停用後再開啟，停用期間的舊訊息與對應回覆仍會被排除。
+
+[提及處理](../src/mention.js)只移除西寶與其託管角色的標記，保留其他人的安全顯示名。抽籤、道歉、技能和回想判斷略過提及名稱，人物和小組範圍依 Discord ID 判定。生成函式仍回傳字串，呼叫端用 `onReplyReady` 取得寫入函式。成功送出後才記錄實際文字，去掉反應、貼圖標記及金鑰通知，自訂表情還原成 `:name:`。送出失敗不寫入問答或啟動該次背景萃取。
+
+`AI_MEMORY_CONTEXT_CHARS` 先分給直接引文與即時群聊。引文最多 500 字且不超過總額一半，群聊優先保留最新訊息，預算為餘額的 45%（至少預留 256 字，仍受餘額限制）。接著放近期問答、舊資料命中、目標人物與發言者，再放熟悉度、群組摘要、比較和細節。排程來源與額外故事素材也計入上限。當前提問、基本人格和影片分析另計。
+
+[回覆流程](../src/ai/chain.js)分開處理 `liveContextEntries` 與 `learningEntries`。入門不將前文送入群組摘要、別名或旁聽記憶。標準與精細只在原有的一般個人或頻道聊天路徑擷取真人發言。直接互動記錄、獨立的被動別名監聽仍沿用既有規則。
 
 ## 對話回想
 
@@ -19,13 +31,13 @@
 | 頻道 | 這個頻道之前聊過的露營 | 同頻道曾明確說「這個頻道」「本頻道」等的共用問答 |
 | 整群 | 整個伺服器常聊什麼 | 既有伺服器摘要，不跨頻道搜尋問答原文 |
 
-這是回想時的檢索界線。頻道裡的回覆仍對頻道成員可見。平常聊天可依方案讀當下頻道前文，既有成員印象及群組摘要仍以伺服器為界。問答查詢不索引任意群聊。明確回想時停用額外的近期群聊視窗。
+這是回想時的檢索界線。頻道裡的回覆仍對頻道成員可見。平常聊天可依方案讀當下頻道前文，既有成員印象及群組摘要仍以伺服器為界。問答查詢不索引任意群聊。[意圖判斷](../src/ai/chat/intent.js)只在明確詢問記憶、指向過去對話或查共同事件時補查歷史。「我上次吃拉麵超好吃」「他之前也遇過」「剛剛說過了」仍是日常聊天。即使提及他人或查無資料，也保留現場與近期問答。
 
-[記錄與刪除](../src/ai/memory.js) 沿用 ai-turn-log.json，每頻道最多 500 筆發言（每組問答兩筆），預設保存 90 天，查詢先排除過期資料。一般聊天只看短期視窗。開啟長期記憶時，詢問「上次」「你記得」等才檢索保留的問答。忘記成員會連同包含該成員的小組問答與備份一起清除。
+[記錄與刪除](../src/ai/memory.js) 沿用 ai-turn-log.json，每頻道最多 500 筆發言（每組問答兩筆），預設保存 90 天，查詢先排除過期資料。一般聊天只看短期視窗。開啟長期記憶時，明確回想才檢索保留的問答。忘記成員會連同包含該成員的小組問答與備份一起清除。
 
 [文字搜尋](../src/ai/memory-search.js) 做簡繁與大小寫正規化，最多八個關鍵詞，四字以上的非純數字詞允許一個字的增刪改。按相關性排序，同分優先近期。只送命中處附近的片段，引用使用 user 角色，不新增模型呼叫。一般回想取最新細節，指定主題優先找舊命中項。
 
-用 [設定](env.md) 控制長度與引用組數。字元預算包含排程來源與額外故事素材，不含當前訊息、直接回覆的引文或基本人格。日誌查 `scope`、`recall_hits`、`memory_chars`。跑 `npm run test:pure` 驗證跨人、跨頻道、錯字、過期、刪除、讀取上限及第 16 筆舊細節。
+用 [設定](env.md) 控制長度與引用組數。日誌查 `scope`、`recall_hits`、`memory_chars`。跑 `npm run test:pure` 驗證跨人、跨頻道、錯字、過期、刪除、讀取上限及第 16 筆舊細節。
 
 ## 從症狀找入口
 
@@ -67,6 +79,6 @@ Per-user profiles in `data/user-profiles.json` ([user-profile-store.js](../src/u
 
 **One-shot migration** — [scripts/redistill-profiles.js](../scripts/redistill-profiles.js) converts pre-items prose into items: each old clause becomes an `I*` source (`legacy`, no evidence, `lastSeenAt = profileAt` so it still ages; clauses the old text already hedged with 或許/可能/有時 stay tentative), and the model splits/cites them. Skips already-migrated entries unless `--all`; `--dry-run` to preview old vs new, `--guild <id>` to scope. It must run **while the bot is stopped** (the bot's in-memory store cache clobbers outside writes on its next save) and refuses to start if a `src/index.js` process is visible; mind the watchdog cron before stopping the bot.
 
-**Guild memory (群組摘要) — same treatment, smaller.** [guild-profile-store.js](../src/guild-profile-store.js) keeps `entry.items = {topics, style, memes}` (常聊話題／互動風格／群內梗, max 4/3/3, each ≤30字 — `capGuildItemText` cuts at the last clause break, not mid-word). Intake: every AI reply appends its group-context rows as a snapshot with `lines[{text, messageId, at, speaker}]`, deduped by messageId against what's already pending (overlapping windows used to re-feed the same lines). Extraction numbers the lines `L#` and each observation must cite ≥2 of them; `attachGuildEvidence` caps confidence at 0.3/0.4 for 0/1 resolved messages. **Stable = ≥2 distinct messageIds spanning ≥6 h** (`isGuildStableEvidence`) — a single burst never counts, however many lines it has. Consolidation reuses `resolveConsolidatedItems` with `GUILD_ITEM_SCHEMA` (same `I*`/`O*` `from` provenance; uncited items are dropped). Code also drops items about using 西寶/bots/fixers or naming a member (speaker names + confirmed aliases, ≥2 chars) — the model kept writing 「群友常叫西寶查連結」 and nickname trivia. Items unconfirmed for 60 d hide and drop. No profileHistory, no per-item evidence in `/memory guild`. Migration: [scripts/redistill-guild-profiles.js](../scripts/redistill-guild-profiles.js), same flags and same **bot-must-be-stopped** rule as the user one; legacy prose clauses become tentative `I*` sources with `lastSeenAt = profileAt`.
+**Guild memory (群組摘要) — same treatment, smaller.** [guild-profile-store.js](../src/guild-profile-store.js) keeps `entry.items = {topics, style, memes}` (常聊話題／互動風格／群內梗, max 4/3/3, each ≤30字 — `capGuildItemText` cuts at the last clause break, not mid-word). Intake: eligible Standard and Detailed replies append their human group-context rows as a snapshot with `lines[{text, messageId, at, speaker}]`, deduped by messageId against what's already pending (overlapping windows used to re-feed the same lines). Extraction numbers the lines `L#` and each observation must cite ≥2 of them; `attachGuildEvidence` caps confidence at 0.3/0.4 for 0/1 resolved messages. **Stable = ≥2 distinct messageIds spanning ≥6 h** (`isGuildStableEvidence`) — a single burst never counts, however many lines it has. Consolidation reuses `resolveConsolidatedItems` with `GUILD_ITEM_SCHEMA` (same `I*`/`O*` `from` provenance; uncited items are dropped). Code also drops items about using 西寶/bots/fixers or naming a member (speaker names + confirmed aliases, ≥2 chars) — the model kept writing 「群友常叫西寶查連結」 and nickname trivia. Items unconfirmed for 60 d hide and drop. No profileHistory, no per-item evidence in `/memory guild`. Migration: [scripts/redistill-guild-profiles.js](../scripts/redistill-guild-profiles.js), same flags and same **bot-must-be-stopped** rule as the user one; legacy prose clauses become tentative `I*` sources with `lastSeenAt = profileAt`.
 
 **Backlog sweep** ([profile-sweep.js](../src/ai/profile-sweep.js)). Extraction normally fires only on the user's own next successful AI reply — passively-scooped users would otherwise accumulate forever (the 30-筆 小翔 case, 2026-07-19). A timer (start +5 min, then every `PROFILE_SWEEP_INTERVAL_MS`, default 1 h, `0` disables) drains users whose backlog ≥ `EXTRACT_MIN_COUNT`: max 3 users per pass, skips anyone whose last pending row is <10 min old (mid-conversation), oldest `lastExtractedAt` first. Uses the same per-guild provider chain as live replies.

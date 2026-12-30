@@ -1,6 +1,6 @@
 # Privacy Policy / 隱私權政策
 
-**Last updated / 最後更新：2026-12-27**
+**Last updated / 最後更新：2026-12-30**
 
 This policy covers the Discord application **西寶** (application ID `1491051091524059316`, "the bot"), operated by an individual developer (GitHub: [Lanternko](https://github.com/Lanternko)). The bot is open source: <https://github.com/Lanternko/discord-social-preview-bot>.
 
@@ -27,7 +27,7 @@ The bot uses Discord's Message Content intent, so it receives the content of mes
 | Spot reposts (on by default, administrators can disable it with `/repost-police`) | Supported links in messages, who posted them and when | Yes, see section 3. The message text is not kept. |
 | Answer a mention, reply or command | The message, attached images, and the message being replied to | Yes, see section 3. |
 | Answer a question about a video (only when someone replies to it, mentions the bot and asks) | The replied-to video, uploaded or linked: still frames, its speech as text, and its title and caption | Temporarily, see section 3. |
-| Give the reply context (Standard and Detailed plans only) | About the last 15 messages in the channel | Short excerpts may be held until summarised, see section 3. |
+| Give the reply context | Up to 8 messages on Brief or 15 on Standard and Detailed from the last 10 minutes in the same channel or thread, including the bot’s replies | Brief uses this window only for the current reply. On Standard and Detailed, short excerpts of member messages may be held until summarised (section 3). |
 | Learn nicknames members use for each other | Messages in servers where the bot already holds memory, kept in an in-memory buffer of at most 80 messages per channel | The raw messages are never written to disk. Only a confirmed nickname is saved. |
 | Count how active each member is | The author of each message (not its text) | Yes, a per-member message count. |
 
@@ -134,7 +134,7 @@ This policy may be updated when the bot's features change. The date at the top s
 | 抓重複貼文（管理員可用 `/repost-police` 關閉，預設開啟） | 訊息裡支援的連結、貼文者與時間 | 是，見第 3 節；不保存訊息文字。 |
 | 回應 @、回覆或指令 | 該則訊息、附圖、被回覆的那則訊息 | 是，見第 3 節。 |
 | 回答影片問題（只在有人回覆影片、@西寶 並提問時） | 被回覆的影片（上傳或連結）：截圖、語音轉成的文字、標題與說明 | 暫存，見第 3 節。 |
-| 提供回覆的前文（僅標準、精細方案） | 頻道最近約 15 則訊息 | 短片段可能暫存到整理成摘要為止，見第 3 節。 |
+| 提供回覆的前文 | 同頻道或討論串近 10 分鐘內的對話，含西寶的回覆。入門最多 8 則，標準、精細最多 15 則 | 入門只將這段前文用於當次回覆。標準與精細可能暫存成員發言片段到整理成摘要為止，見第 3 節。 |
 | 學習群友之間的暱稱 | 西寶已有記憶的伺服器裡的訊息，只放在記憶體緩衝區（每頻道最多 80 則） | 原始訊息不寫入硬碟，只儲存確認過的暱稱。 |
 | 統計成員活躍度 | 每則訊息的發言者（不含內容） | 是，每位成員的訊息數。 |
 

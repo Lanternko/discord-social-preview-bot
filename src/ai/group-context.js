@@ -1,4 +1,5 @@
-const memoryPrefs = require("../memory-preferences");
+const { mentionName } = require("./chat/mentions");
+const { LIVE_WINDOW_MS, createLiveReader } = require("./chat/live-context");
 // Fetches recent channel messages so 西寶 can see what the group is talking
 // about, not just the message that @ed her. Without this she has no idea what
 // "起床重睡" or any sticker means because she only ever sees the @-message.
@@ -6,8 +7,12 @@ const memoryPrefs = require("../memory-preferences");
 // The block is injected as a per-call user-role context turn (NOT recorded into
 // conv memory), so each call gets a fresh window without bloating history.
 
-async function fetchGroupContext(channel, count, beforeMessageId, botUserId) {
-  if (!channel || count <= 0) return [];
+async function fetchGroupContext(channel, count, beforeMessageId, botUserId, options = {}) {
+  if (!channel?.messages?.fetch || count <= 0) return [];
+  const read = options.read || createLiveReader({
+    guildId: channel.guildId, channelId: channel.id, botId: botUserId,
+  });
+  const cutoff = (options.now ?? Date.now()) - LIVE_WINDOW_MS;
 
   let messages;
   try {
@@ -26,14 +31,26 @@ async function fetchGroupContext(channel, count, beforeMessageId, botUserId) {
   // discord.js Collection iterates newest-first; filter, cap, then reverse to
   // chronological so the model reads them in the order they were sent.
   for (const m of messages.values()) {
-    if (!memoryPrefs.canUseMessage(m, channel.guildId ?? m.guildId)) continue;
-    const isSelf = Boolean(botUserId && m.author?.id === botUserId);
-    const isLinkPreview = isSelf && Boolean(extractEmbedContext(m));
-    // Keep the bot's external-link previews because their rich embeds contain
-    // the article/post text the group is reacting to. Ordinary bot chatter is
-    // still excluded so 西寶 does not treat her own replies as fresh context.
-    if (isSelf && !isLinkPreview) continue;
-    const line = formatGroupMessage(m, { linkPreviewLabel: isLinkPreview });
+    const at = m.createdTimestamp ?? m.createdAt?.getTime?.();
+    if ((beforeMessageId && m.id === beforeMessageId) || at < cutoff) continue;
+    const info = await read(m, { messages });
+    if (!info) continue;
+    if (info.kind === "chat") {
+      formatted.push({
+        line: `[西寶（你）]: ${info.content}`, isSelf: true, userId: null,
+        messageId: m.id, at,
+      });
+      if (formatted.length >= count) break;
+      continue;
+    }
+    const isLinkPreview = info.kind === "preview";
+    const preview = isLinkPreview && extractEmbedContext(m);
+    const line = isLinkPreview
+      ? (preview && `[連結預覽]: ${preview}`)
+      : formatGroupMessage(m, {
+          content: m.content?.replace(/<@!?(\d+)>/g, (_, id) =>
+            id === botUserId ? "@西寶" : `@${mentionName(m, id)}`),
+        });
     if (!line) continue;
     formatted.push({
       line,
@@ -49,7 +66,7 @@ async function fetchGroupContext(channel, count, beforeMessageId, botUserId) {
       // Identity of the underlying Discord message, so downstream personal-
       // memory scooping can dedup by messageId instead of by text.
       messageId: m.id ?? null,
-      at: m.createdTimestamp ?? null,
+      at: at ?? null,
       // Raw text + reply target feed alias learning (alias-extractor.js): an
       // alias must literally appear in what the speaker typed, not in the
       // "[name]:" label or a link preview.
@@ -121,7 +138,8 @@ function formatGroupMessage(m, options = {}) {
   );
 
   const parts = [];
-  if (m.content) parts.push(m.content);
+  const content = options.content ?? m.content;
+  if (content) parts.push(content);
 
   if (m.stickers?.size > 0) {
     const names = m.stickers.map((s) => s.name).join(", ");

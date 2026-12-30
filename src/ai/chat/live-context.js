@@ -1,0 +1,74 @@
+const memoryPrefs = require("../../memory-preferences");
+const { getProvenance } = require("../../message-provenance");
+const { trimDescription } = require("../../utils");
+const { sentReplies } = require("../memory");
+
+const LIVE_WINDOW_MS = 10 * 60_000;
+
+// The Discord message supplies ordering and visibility. For our own replies,
+// the receipt supplies clean text and the identities behind it (reply pings
+// are normally disabled). Unknown bot text must never become a fallback.
+function createLiveReader({ guildId, channelId, botId }) {
+  const receipts = sentReplies(guildId, channelId);
+  return async (m, { direct = false, messages } = {}) => {
+    if (!m?.author?.id || m.system || m.webhookId ||
+        (m.guildId && guildId && m.guildId !== guildId) ||
+        (m.channelId && channelId && m.channelId !== channelId) ||
+        !memoryPrefs.canUseMessage(m, guildId ?? m.guildId)) return null;
+    if (m.author.id !== botId) {
+      if (m.author.bot) return null;
+      return { kind: "human", sourceIds: [m.author.id] };
+    }
+
+    const receipt = receipts.get(m.id);
+    if (receipt) {
+      if (receipt.sourceIds.some(id => !memoryPrefs.allowed(guildId, id, receipt.at))) return null;
+      return { kind: "chat", ...receipt };
+    }
+    if (direct) {
+      const post = getProvenance(m.id);
+      if (post && post.guildId === guildId && post.channelId === channelId) {
+        return { kind: "scheduled", sourceIds: [] };
+      }
+    }
+    // Other bot posts can only contribute external preview data, never
+    // their free text. A failed/deleted reference is not proof of consent.
+    if (!m.embeds?.length && !(direct && m.attachments?.size)) return null;
+    const refId = m.reference?.messageId;
+    if (m.reference?.channelId && m.reference.channelId !== channelId) return null;
+    let source = messages?.get?.(refId) || m.channel?.messages?.cache?.get?.(refId);
+    if (refId && !source && m.fetchReference) {
+      try {
+        source = await m.fetchReference();
+      } catch {
+        return null;
+      }
+    }
+    if (source && (source.author?.bot || source.channelId !== channelId ||
+        !memoryPrefs.canUseMessage(source, guildId))) return null;
+    const hasLink = m.embeds?.some(e => /^https?:\/\//i.test(e.url || e.author?.url || "")) ||
+      /https?:\/\//i.test(source?.content || "");
+    if (!hasLink && !(direct && m.attachments?.size)) return null;
+    const id = source?.author?.id || m.mentions?.repliedUser?.id || m.interactionMetadata?.user?.id;
+    if (!id || !memoryPrefs.allowed(guildId, id, source?.createdTimestamp ?? m.createdTimestamp)) return null;
+    return { kind: "preview", sourceIds: [id] };
+  };
+}
+
+// Keep the instructions intact, trimming the newest line if even it would
+// overflow. Return the entries actually shown so history can avoid repeats.
+function fitLiveContext(entries, budget, render) {
+  const visible = [];
+  let left = budget - render([""]).length;
+  for (const entry of entries.toReversed()) {
+    if (visible.length) left--;
+    if (left <= 0) break;
+    if (entry.line.length > left && visible.length) break;
+    const line = trimDescription(entry.line, left).toWellFormed();
+    visible.unshift({ ...entry, line });
+    left -= line.length;
+  }
+  return { visible, block: render(visible) };
+}
+
+module.exports = { LIVE_WINDOW_MS, createLiveReader, fitLiveContext };

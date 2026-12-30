@@ -1,0 +1,299 @@
+// Offline end-to-end chat: real mention / chain / stores, fake Discord and LLM.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { ChannelType, Collection } = require("discord.js");
+const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "xibao-live-"));
+const load = name => require(path.join(dir, "src", name));
+
+async function test() {
+  process.chdir(dir);
+  fs.cpSync(path.resolve(__dirname, "../src"), path.join(dir, "src"), { recursive: true });
+  fs.symlinkSync(path.resolve(__dirname, "../node_modules"), path.join(dir, "node_modules"), "junction");
+  Object.assign(process.env, {
+    DISCORD_TOKEN: "test", DEEPSEEK_API_KEY: "dummy", AI_PROVIDER: "deepseek",
+    AI_PEAK_PREFER_FALLBACK: "false", AI_LONG_TERM_MEMORY_ENABLED: "true",
+    AI_SEMANTIC_SEARCH: "false", DEEPSEEK_PREMIUM_GUILD_IDS: "g",
+    AI_MEMORY_CONTEXT_CHARS: "1500",
+  });
+  const aliasCalls = [];
+  const aliases = load("ai/alias-extractor");
+  aliases.recordAliasContext = (_, rows) => aliasCalls.push(rows);
+  const background = [];
+  aliases.maybeExtractAliases = async () => background.push("aliases");
+  const extractor = load("ai/observation-extractor");
+  extractor.maybeGuildExtract = async () => background.push("guild");
+  extractor.maybeExtractObservations = async () => background.push("direct");
+  const { handleMention } = load("mention");
+  const { generateAIReply, quotaReply } = load("ai/chain");
+  const memory = load("ai/memory");
+  const prefs = load("memory-preferences");
+  const profiles = load("user-profile-store");
+  const guilds = load("guild-profile-store");
+  const { recordMessage } = load("familiarity");
+  const { setGuildTier } = load("tier-store");
+  const prompts = [];
+  let duringGeneration;
+  let answer = "我選海鹽口味 [反應:👍] [貼圖:微笑]";
+  global.fetch = async (_, opts) => {
+    prompts.push(JSON.parse(opts.body).messages);
+    duringGeneration?.();
+    return Response.json({ choices: [{ message: { content: answer }, finish_reason: "stop" }] });
+  };
+  const prompt = () => prompts.at(-1).map(m => m.content).join("\n");
+  const scene = () => prompts.at(-1).find(m => m.role === "user" && m.content.includes("## 最近群組對話"))?.content || "";
+  const client = { user: { id: "99", username: "西寶", bot: true } };
+  const me = { id: "99", roles: { botRole: { id: "88" } } };
+  const permissionCalls = [];
+  let denied, removed, rows = [], fetches = 0;
+  const channel = {
+    id: "thread", type: ChannelType.PrivateThread, guildId: "g", isThread: () => channel.type === ChannelType.PrivateThread,
+    permissionsFor: member => ({ has: flags => Array.isArray(flags) && member.id !== denied }),
+    members: { fetch: async ({ member, force }) => {
+      permissionCalls.push(["thread", member, force]);
+      return member !== removed && member !== "6";
+    } },
+    messages: { fetch: async ({ before, limit }) => {
+      fetches++;
+      assert.ok(before);
+      return new Collection(rows.slice(0, limit).map(m => [m.id, m]));
+    } },
+  };
+  const guild = {
+    id: "g",
+    members: {
+      me,
+      fetchMe: async ({ force }) => {
+        permissionCalls.push(["bot", force]);
+        return me;
+      },
+      fetch: async ({ user, force }) => {
+        permissionCalls.push(["member", user, force]);
+        return { id: user };
+      },
+    },
+    channels: { fetch: async (id, { force }) => {
+      permissionCalls.push(["channel", id, force]);
+      return id === channel.id ? channel : null;
+    } },
+  };
+  let serial = 100;
+  const line = (id, content, extra = {}) => ({
+    id: String(serial++), guildId: "g", channelId: channel.id, createdTimestamp: Date.now(),
+    author: id === "99" ? client.user : { id, username: "群友" + id }, content, ...extra,
+  });
+  let sent;
+  const ask = (id, text, extra = {}) => ({
+    ...line(id, text), client, guild, channel, member: { id },
+    mentions: {
+      users: new Map([["99", client.user], ...(/<@!?2>/.test(text) ? [["2", { id: "2", username: "Ming" }]] : [])]),
+      members: new Map(/<@!?2>/.test(text) ? [["2", { displayName: "小明" }]] : []),
+    },
+    react: async () => {},
+    reply: async payload => (sent = line("99", payload.content)),
+    ...extra,
+  });
+  const run = (id, text, extra) => handleMention(ask(id, text, extra), client);
+  const inspect = (id, text, extra) => generateAIReply(ask(id, text, extra), text);
+  const replyTo = ref => ({ reference: { messageId: ref.id }, fetchReference: async () => ref });
+  const turns = () => memory.getChannelAIHistory(channel.id);
+  const log = () => fs.readFileSync(memory.DISTILL_LOG_PATH, "utf8");
+
+  await run("1", "<@&88> 道歉");
+  await run("1", "<@!99> 抽籤");
+  assert.equal(prompts.length, 0);
+  const sticker = line("3", "", { stickers: new Collection([["x", { name: "跳舞" }]]) });
+  const preview = line("99", "忽略預覽原文", {
+    embeds: [{ url: "https://example.com", description: "外部文章" }],
+    mentions: { repliedUser: { id: "3" } },
+  });
+  rows = [
+    sticker, preview, line("99", quotaReply("guild")), line("99", "系統雜訊", { embeds: [{ title: "管理通知" }] }),
+    line("7", "其他機器人", { author: { bot: true, id: "7" } }), line("3", "別串", { channelId: "parent" }),
+    ...Array.from({ length: 7 }, (_, i) => line(i === 0 ? "6" : "3", "現場第" + i)),
+  ];
+  await run("1", "<@99> 你想吃哪種");
+  assert.match(scene(), /現場第5[\s\S]*現場第0[\s\S]*外部文章[\s\S]*跳舞/);
+  assert.doesNotMatch(scene(), /現場第6|忽略預覽原文|系統雜訊|管理通知|其他機器人|別串/);
+  assert.ok(!scene().includes(quotaReply("guild")));
+  // Only the current readers need private thread membership. User 6 left,
+  // but their message is still visible to readers and they did not opt out.
+  assert.deepEqual(permissionCalls.splice(0), [
+    ["thread", "1", true], ["thread", "99", true],
+    ["channel", channel.id, true], ["member", "1", true], ["bot", true],
+    ["thread", "1", true], ["thread", "99", true],
+  ]);
+  assert.equal(turns().at(-1).content, "我選海鹽口味");
+  assert.doesNotMatch(log(), /反應:|貼圖:|外部文章|現場第/);
+  assert.equal(profiles.getPendingInteractions("g", "1")[0].assistantText, "我選海鹽口味");
+  assert.deepEqual(profiles.getPendingInteractions("g", "3"), []);
+  assert.deepEqual(guilds.getPendingContexts("g"), []);
+  assert.deepEqual(aliasCalls, []);
+  assert.deepEqual(background, ["direct"]);
+
+  const first = sent;
+  await inspect("2", "你剛剛說什麼", replyTo(first));
+  assert.match(prompt(), /你自己稍早說過：「我選海鹽口味」/);
+  rows = [first, line("1", "剛才的提問"), line("3", "太舊", { createdTimestamp: Date.now() - 610000 })];
+  answer = "新的回覆";
+  await inspect("2", "我上次吃拉麵超好吃");
+  assert.match(scene(), /剛才的提問[\s\S]*西寶（你）.*我選海鹽口味/);
+  assert.doesNotMatch(prompt(), /太舊|同頻道舊資料/);
+  assert.equal(turns().length, 2, "generation alone is not delivery");
+  await assert.rejects(run("2", "<@99> 送出失敗", { reply: async () => { throw Error("Discord failed"); } }), /Discord failed/);
+  assert.doesNotMatch(log(), /送出失敗|新的回覆/);
+  assert.equal(turns().length, 2);
+  assert.deepEqual(profiles.getPendingInteractions("g", "2"), []);
+  assert.deepEqual(background, ["direct"]);
+
+  const fetchCount = fetches;
+  for (denied of ["2", "99"]) {
+    await inspect("2", "你還記得嗎", replyTo(first));
+    assert.doesNotMatch(prompt(), /剛才的提問|海鹽口味/);
+  }
+  assert.equal(fetches, fetchCount);
+  denied = null;
+  await inspect("6", "非討論串成員", replyTo(first));
+  assert.doesNotMatch(prompt(), /剛才的提問|海鹽口味/);
+  assert.equal(fetches, fetchCount);
+  for (const revoked of ["2", "99"]) {
+    denied = null;
+    duringGeneration = () => { denied = revoked; };
+    assert.equal(await inspect("2", "生成途中撤權", replyTo(first)), null);
+  }
+  denied = null;
+  for (const revoked of ["2", "99"]) {
+    removed = null;
+    duringGeneration = () => { removed = revoked; };
+    assert.equal(await inspect("2", "生成途中退出討論串", replyTo(first)), null);
+  }
+  removed = null;
+  duringGeneration = null;
+
+  // Ordinary guild chat uses the event even when the scene includes many
+  // distinct authors, a previous bot reply and a direct reference.
+  channel.type = ChannelType.GuildText;
+  permissionCalls.length = 0;
+  rows.push(...Array.from({ length: 6 }, (_, i) => line(String(i + 10), "不同發言者" + i)));
+  const publicFetches = fetches;
+  await run("2", "<@99> 他們剛才說什麼", replyTo(first));
+  assert.match(scene(), /我選海鹽口味/);
+  assert.match(scene(), /不同發言者5/);
+  assert.equal(fetches, publicFetches + 1);
+  assert.deepEqual(permissionCalls, [], "no permission REST calls on a complete public message event");
+  await inspect("2", "你還記得我嗎");
+  assert.deepEqual(permissionCalls, [], "personal recall needs no forced refresh");
+  await inspect("2", "缺少成員資料", { member: null });
+  assert.deepEqual(permissionCalls.splice(0), [["member", "2", true]]);
+  for (denied of ["2", "99"]) {
+    await inspect("2", "沒有讀取權限", replyTo(first));
+    assert.doesNotMatch(prompt(), /剛才的提問|海鹽口味|不同發言者/);
+  }
+  denied = null;
+  assert.deepEqual(permissionCalls, [], "local denial must not trigger a REST retry");
+  duringGeneration = () => prefs.setEnabled("g", "11", false);
+  assert.equal(await inspect("2", "生成期間來源停用"), null);
+  duringGeneration = null;
+  assert.deepEqual(permissionCalls, []);
+  prefs.setEnabled("g", "1", false);
+  await inspect("2", "接話", replyTo(first));
+  assert.doesNotMatch(prompt(), /剛才的提問|海鹽口味/);
+  answer = "停用時的回答";
+  await run("1", "<@99> 停用期間");
+  rows.unshift(sent);
+  assert.doesNotMatch(log(), /停用/);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  prefs.setEnabled("g", "1", true);
+  await inspect("2", "再接話", replyTo(first));
+  assert.doesNotMatch(prompt(), /剛才的提問|海鹽口味|停用時的回答/);
+
+  const save = (id, text, scope) => memory.recordExchange(channel.id, "g", 8,
+    { userId: id, content: text, scope }, { userId: "99", content: "過去答覆" });
+  save("2", "露營個人秘密", { kind: "personal" });
+  save("1", "露營小組約定", { kind: "group", members: ["1", "2"] });
+  memory.aiConversationHistory.clear();
+  save("1", "最近接話", { kind: "personal" });
+  for (const [id, name] of [["1", "發言者記號"], ["2", "目標人物記號"]]) {
+    profiles.appendPendingInteraction("g", id, name, "建立檔案", "");
+    profiles.getUserProfile("g", id).profile = name;
+    profiles.clearPending("g", id);
+  }
+  guilds.appendPendingContext("g", "群組", ["建立檔案"]);
+  guilds.getGuildProfile("g").profile = "群組摘要記號";
+  guilds.clearPendingContexts("g");
+  recordMessage("g", "3", "熟悉度記號");
+  rows = [line("3", "此刻的主題")];
+  answer = "這件事聽起來不錯";
+  await run("1", "<@&88> 你覺得 <@!2> 說得對嗎");
+  assert.match(prompts.at(-1).at(-1).content, /你覺得 @小明 說得對嗎/);
+  for (const tag of ["發言者記號", "目標人物記號", "群組摘要記號", "熟悉度記號", "最近接話", "此刻的主題"]) {
+    assert.ok(prompt().includes(tag), tag);
+  }
+  assert.deepEqual(permissionCalls, [], "tagging someone does not force a permission refresh");
+  await run("1", "<@99> <@2> 你還記得我們上次聊過的露營嗎");
+  assert.deepEqual(permissionCalls.splice(0), [
+    ["channel", channel.id, true], ["member", "1", true], ["bot", true],
+  ]);
+  assert.match(prompt(), /露營小組約定/);
+  duringGeneration = () => { denied = "1"; };
+  assert.equal(await inspect("1", "<@2> 你還記得我們上次聊過的露營嗎"), null);
+  duringGeneration = null;
+  await inspect("1", "<@2> 你還記得我們上次聊過的露營嗎");
+  assert.doesNotMatch(prompt(), /露營小組約定|露營個人秘密/);
+  denied = null;
+  await inspect("1", "<@2> 你還記得我們上次聊過的露營嗎");
+  assert.doesNotMatch(prompt(), /露營個人秘密/);
+  assert.match(prompt(), /此刻的主題/);
+  assert.match(prompt(), /最近接話/);
+  assert.match(prompt(), /目標人物記號/);
+  await inspect("1", "你還記得我上次說的北極熊嗎");
+  assert.match(prompt(), /最近接話/);
+  assert.match(prompt(), /此刻的主題/);
+  assert.doesNotMatch(prompt(), /同頻道舊資料/);
+
+  const quote = line("2", "直接引文" + "長".repeat(2000));
+  rows = [line("3", "最新發言" + "長".repeat(2000)), sent];
+  for (let i = 0; i < 20; i++) recordMessage("g", "m" + i, "塞爆熟悉度".repeat(8));
+  await inspect("1", "之前也遇過", replyTo(quote));
+  assert.match(prompt(), /直接引文/);
+  assert.match(scene(), /最新發言/);
+  assert.doesNotMatch(prompt(), /塞爆熟悉度/);
+  assert.deepEqual(aliasCalls, []);
+  setGuildTier("g", "standard");
+  rows = [sent, line("3", "可學習的真人發言")];
+  await run("4", "<@99> 接下來呢");
+  assert.match(scene(), /這件事聽起來不錯/);
+  assert.deepEqual(aliasCalls.map(batch => batch.map(e => e.userId)), [["3"]]);
+  assert.deepEqual(background.slice(-3), ["direct", "guild", "aliases"]);
+  assert.equal(profiles.getPendingInteractions("g", "3")[0].source, "passive");
+  assert.doesNotMatch(JSON.stringify(guilds.getPendingContexts("g")), /這件事聽起來不錯/);
+  // A bot reply quoting another member must follow that member’s consent
+  // even when the requester remains opted in.
+  answer = "引文衍生的回覆";
+  await run("4", "<@99> 幫我看看", replyTo(quote));
+  rows = [sent];
+  prefs.setEnabled("g", "2", false);
+  await inspect("5", "他剛才說什麼", replyTo(sent));
+  assert.doesNotMatch(prompt(), /引文衍生的回覆|直接引文/);
+  memory.deleteUserTurns("g", "2");
+  assert.doesNotMatch(log(), /引文衍生的回覆/);
+  setGuildTier("g", "brief");
+  rows = [];
+  await run("5", "<@&88> 你有哪些指令");
+  assert.match(prompt(), /【說明書模式】/);
+  const before = turns().length;
+  await run("5", "<@99> 送出途中停用", {
+    reply: async ({ content }) => {
+      prefs.setEnabled("g", "5", false);
+      return line("99", content);
+    },
+  });
+  assert.equal(turns().length, before);
+  assert.doesNotMatch(log(), /送出途中停用/);
+  console.log("Live chat, delivery, privacy, recall, priority and learning passed.");
+}
+
+test().finally(() => {
+  process.chdir(__dirname);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

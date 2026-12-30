@@ -33,8 +33,9 @@ const TIERS = {
     bMin: 1,
     bMax: 2,
     eMax: 4,
-    groupContext: "none",
-    groupContextCount: 0,
+    groupContext: "recent_messages",
+    groupContextCount: 8,
+    learnGroupContext: false,
     vision: false,
   },
   standard: {
@@ -51,8 +52,9 @@ const TIERS = {
     bMin: 2,
     bMax: 3,
     eMax: 8,
-    groupContext: "recent_non_bot_messages",
+    groupContext: "recent_messages",
     groupContextCount: 15,
+    learnGroupContext: true,
     vision: false,
   },
   detailed: {
@@ -69,8 +71,9 @@ const TIERS = {
     bMin: 3,
     bMax: 5,
     eMax: 15,
-    groupContext: "recent_non_bot_messages",
+    groupContext: "recent_messages",
     groupContextCount: 15,
+    learnGroupContext: true,
     vision: true,
   },
 };

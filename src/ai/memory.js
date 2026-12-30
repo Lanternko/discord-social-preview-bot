@@ -73,6 +73,7 @@ function appendDistillTurn(channelId, role, content, meta) {
     userId: meta.userId || null,
     displayName: meta.displayName || null,
     ...(meta.scope ? { scope: meta.scope } : {}),
+    ...(meta.sourceIds?.length ? { sourceIds: meta.sourceIds } : {}),
   });
   entry.lastActivity = now;
   if (entry.turns.length > DISTILL_LOG_MAX_TURNS_PER_CHANNEL) {
@@ -109,7 +110,7 @@ function deleteUserTurns(guildId, userId) {
     const kept = [];
     let dropReply = false;
     for (const turn of entry.turns) {
-      const theirs = turn.userId === userId || turn.scope?.members?.includes(userId);
+      const theirs = turn.userId === userId || turn.scope?.members?.includes(userId) || turn.sourceIds?.includes(userId);
       if (theirs || (dropReply && turn.role === "assistant")) {
         removed += 1;
         dropReply = theirs;
@@ -191,9 +192,30 @@ function getChannelAIHistory(channelId) {
   return entry ? entry.turns.map(({ role, content }) => ({ role, content })) : [];
 }
 
+function exchangeSources(user) {
+  return [...new Set([user.userId, ...(user.scope?.members || []), ...(user.sourceIds || [])].filter(Boolean))];
+}
+
+// Only a successful Discord send gets a message ID. Never infer authorship
+// from a bot name, reply ping, or the shape of a generated answer.
+function sentReplies(guildId, channelId) {
+  cleanupAIConversationHistory();
+  const turns = aiConversationHistory.get(channelId)?.turns || [];
+  const replies = new Map();
+  for (let i = 1; i < turns.length; i++) {
+    const question = turns[i - 1], answer = turns[i];
+    if (question.guildId !== guildId || question.role !== "user" || !question.userId ||
+        answer.role !== "assistant" || !answer.messageId) continue;
+    replies.set(answer.messageId, {
+      content: answer.content, sourceIds: exchangeSources(question), at: question.at,
+    });
+  }
+  return replies;
+}
+
 // On ordinary turns use only the live window. Explicit recall can also search
 // retained pairs after restart. The log is already capped and erased in place.
-function scopedPairs({ guildId, channelId, userId, scope, recall, eventsOnly, now = Date.now() }) {
+function scopedPairs({ guildId, channelId, userId, scope, recall, eventsOnly, liveChat, excludeMessageIds, now = Date.now() }) {
   if (!userId || !memoryPrefs.allowed(guildId, userId)) return [];
   cleanupAIConversationHistory();
   const live = aiConversationHistory.get(channelId)?.turns || [];
@@ -203,8 +225,8 @@ function scopedPairs({ guildId, channelId, userId, scope, recall, eventsOnly, no
   const pairs = [];
   for (let i = turns.length - 1; i >= 0; i--) {
     const user = turns[i], reply = turns[i + 1];
-    if (!memoryPrefs.allowed(guildId, user.userId, user.at)) continue;
-    if (user.scope?.members?.some(id => !memoryPrefs.allowed(guildId, id, user.at))) continue;
+    if (user.role === "assistant" || exchangeSources(user).some(id => !memoryPrefs.allowed(guildId, id, user.at))) continue;
+    if (!durable && excludeMessageIds?.has(reply?.messageId)) continue;
     if (user.role === "event" && user.userId && user.scope?.kind === "channel" && durable && scope.kind === "channel" &&
         user.at >= now - AI_TURN_LOG_RETENTION_MS && typeof user.content === "string") {
       pairs.push([user, { content: "" }]);
@@ -217,7 +239,11 @@ function scopedPairs({ guildId, channelId, userId, scope, recall, eventsOnly, no
     // human author and must never be revived as somebody's personal memory.
     const scheduled = !recall && !user.userId && user.scope?.kind === "scheduled"
       && (scope.kind === "personal" || scope.kind === "channel");
-    if (!scheduled && !inScope(user, scope, userId)) continue;
+    // A mention changes the durable search, not the speaker's own ongoing
+    // conversation. Other speakers' ordinary replies enter via Discord only.
+    const ongoing = liveChat && !recall && user.userId === userId &&
+      (reply.messageId || scope.kind === "group");
+    if (!scheduled && !ongoing && !inScope(user, scope, userId)) continue;
     if (typeof user.content !== "string" || typeof reply.content !== "string") continue;
     const recent = !durable || live.some(t => t.role === "user" && t.userId === user.userId &&
       t.content === user.content && inScope(t, scope, userId));
@@ -231,18 +257,18 @@ function getConversationContext(options) {
 }
 
 async function lookupConversation(options, encode = semanticScores) {
+  const version = memoryPrefs.revision(options.guildId);
   const pairs = scopedPairs(options);
   const exact = selectConversation({ ...options, pairs });
   if (!options.recall || exact.hits || !pairs.length || !options.maxChars) return exact;
   const terms = searchTerms(options.query).join(" ");
   if (!terms) return exact;
-  const version = memoryPrefs.revision(options.guildId);
   const pool = pairs.slice(0, 24);
   const scores = await encode(terms, pool.map(([u, r]) => {
     const question = u.content.replace(/^<sender [^\n]*\n/, "").slice(0, 85);
     return r.content ? question + " " + r.content.slice(0, 34) : question;
   }));
-  if (version !== memoryPrefs.revision(options.guildId)) return getConversationContext(options);
+  if (version !== memoryPrefs.revision(options.guildId)) return selectConversation({ ...options, pairs: [] });
   const best = scores.indexOf(Math.max(...scores));
   if (best < 0 || scores[best] < 0.52) return exact;
   return selectConversation({ ...options, pairs, semanticHit: pool[best][0] });
@@ -254,8 +280,7 @@ function recordAITurn(channelId, role, content, maxTurns, meta = {}) {
 }
 
 function recordExchange(channelId, guildId, maxTurns, question, answer) {
-  if (!memoryPrefs.allowed(guildId, question.userId) ||
-      question.scope?.members?.some(id => !memoryPrefs.allowed(guildId, id))) return;
+  if (exchangeSources(question).some(id => !memoryPrefs.allowed(guildId, id, question.createdTimestamp))) return;
   recordTurns(channelId, maxTurns, [
     { ...question, role: "user", guildId },
     { ...answer, role: "assistant", guildId },
@@ -313,6 +338,7 @@ module.exports = {
   aiConversationHistory,
   cleanupAIConversationHistory,
   getChannelAIHistory,
+  sentReplies,
   getConversationContext,
   lookupConversation,
   recordAITurn,

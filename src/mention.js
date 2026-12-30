@@ -1,3 +1,4 @@
+const { mentionText } = require("./ai/chat/mentions");
 const { pickRandom } = require("./utils");
 const { generateAIReply, isQuotaReply } = require("./ai/chain");
 const { detectSkill, buildSkillContext } = require("./ai/skills");
@@ -41,7 +42,7 @@ function drawFortune() {
 // failed send is retried once as text-only.
 async function sendAIReply(message, aiReply, stickerCatalog) {
   const { text, sticker } = extractSticker(aiReply, stickerCatalog);
-  const base = { allowedMentions: { repliedUser: false } };
+  const base = { allowedMentions: { repliedUser: false, parse: [] } };
   // Used when there's no sticker to send, and again when sending one failed.
   // A reply that was ONLY a sticker token leaves no text behind — say a line
   // rather than posting silence or leaking the raw "[貼圖:…]" token.
@@ -51,24 +52,24 @@ async function sendAIReply(message, aiReply, stickerCatalog) {
 
   const stickerPayload = buildStickerSendPayload(sticker);
   if (!stickerPayload) {
-    await message.reply(textOnly);
-    return;
+    return { sent: await message.reply(textOnly), text };
   }
 
   console.log(`[sticker] send kind=${sticker.kind} name=${sticker.name}`);
   try {
     // A sticker-only reply carries no content — that's the "一張圖代替一句話"
     // case, and Discord accepts a message with stickers/files but no text.
-    await message.reply({
+    const sent = await message.reply({
       ...base,
       ...(text ? { content: text } : {}),
       ...stickerPayload,
     });
+    return { sent, text };
   } catch (err) {
     console.warn(
       `[sticker] send failed kind=${sticker.kind} name=${sticker.name}: ${err.message}`,
     );
-    await message.reply(textOnly);
+    return { sent: await message.reply(textOnly), text };
   }
 }
 
@@ -88,11 +89,8 @@ async function applyReactions(message, reactions) {
 }
 
 async function handleMention(message, client) {
-  const text = message.content
-    .replace(/<@!?\d+>/g, "")
-    .normalize("NFC")
-    .trim();
-  const textLower = text.toLowerCase();
+  const { text, intentText } = mentionText(message, client);
+  const textLower = intentText.toLowerCase();
 
   if (textLower.includes("抽籤") || textLower.includes("運勢")) {
     const tier = drawFortune();
@@ -119,17 +117,20 @@ async function handleMention(message, client) {
   // Skill routing: a request shaped like one of the tuned prompt packs (講故事,
   // …) gets that pack folded into THIS call — no extra round trip. On any miss
   // the skill resolves to null and she answers as usual.
-  const skill = detectSkill(text);
+  const skill = detectSkill(intentText);
   const skillCtx = await buildSkillContext(skill, { message, text });
   if (skillCtx) {
     console.log(`[skill] hit id=${skill.id} user=${message.author.id}`);
   }
 
   const reactions = [];
+  let commitReply;
   const aiReply = await withTyping(message.channel, () => generateAIReply(message, text, {
     stickerCatalog,
     reactionSink: reactions,
-    videoQuestion: isVideoQuestion(text),
+    intentText,
+    onReplyReady: commit => { commitReply = commit; },
+    videoQuestion: isVideoQuestion(intentText),
     ...(skillCtx
       ? {
           personaSuffix: skillCtx.personaSuffix,
@@ -152,7 +153,14 @@ async function handleMention(message, client) {
       }
     }
     console.log(`[ai] reply len=${finalReply.length} user=${message.author.id}`);
-    await sendAIReply(message, finalReply, stickerCatalog);
+    const delivered = await sendAIReply(message, finalReply, stickerCatalog);
+    if (delivered.text && commitReply) {
+      try {
+        commitReply(delivered.sent?.content ?? delivered.text, delivered.sent?.id);
+      } catch (err) {
+        console.warn(`[ai] post-send memory failed: ${err.message}`);
+      }
+    }
     await applyReactions(message, reactions);
     return;
   }
