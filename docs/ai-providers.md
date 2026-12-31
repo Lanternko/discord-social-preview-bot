@@ -83,16 +83,13 @@ owner 付錢的回覆（免費 guild＋白名單）**每則回覆計一次**，�
 
 DeepSeek 2026-08-21 開的那個實驗性 endpoint `deepseek-v4-flash-vision-exp` 已經下架（2026-09-21 查 `/models` 只剩兩個 id），現在吃圖的是 **`deepseek-flash`**（V4.1-Flash；`deepseek-v4-pro` 純文字不吃圖）。實測 `thinking:{type:"disabled"}` 在 flash 上照樣有效，15 個 token 就正確描述完一張圖。（[docs](https://api-docs.deepseek.com/guides/vision/)）實作在 [src/ai/vision.js](../src/ai/vision.js)，鏈的組裝在 `buildVisionEntry`（[chain.js](../src/ai/chain.js)）。
 
-**vision 是插在鏈頭，不是取代鏈。** 鏈頭依序是 DeepSeek vision → **Luna vision**（`openai:<OPENAI_MODEL>:vision`，2026-10-07 加；之前 DeepSeek vision 一失敗——guild 金鑰 401、25 s 逾時——圖就只剩瞎的層能接，bot.log 有 33 則附圖訊息是 Luna 盲回的）。這兩層之後每一層都是瞎的，所以：
+[取圖流程](../src/ai/chat/image-source.js)先看提問附圖，再看直接回覆的訊息。一般訊息會讀附件和傳統 embed 的圖片或縮圖，跳過防雷附件。回覆西寶的公開 Threads 圖卡時，讀取第二個 `MediaGallery` 的原圖，略過第一個相簿的文字卡。回覆原始 Threads 連結時，也會在已取得的近期訊息中找回覆該訊息的圖卡。相簿只接受 Discord 圖片代理或 Meta 圖片 CDN 的 HTTPS 網址，拒絕轉址。部分失敗時仍標出原本的張次。
 
-- 圖片以 OpenAI 相容的 content block（`{type:"image_url", image_url:{url}}`）掛在**最後一個 user turn** 上，而且只用 `overrides.images` 傳進 `callDeepSeek`——`turns` 本身永遠是純字串，否則同一個陣列丟給下游純文字 endpoint 會直接 400。
-- **我們自己下載圖，送 base64 data URL，不把連結丟給 DeepSeek。** DeepSeek 是支援外部 URL，但它得自己去抓：實測（2026-09-10）連一個普通的公開圖片 URL 都回 `Failed to download image`，而 Discord CDN 連結還多了簽章與過期。連結路徑會用我們看不到也重試不了的方式壞掉。下載失敗 → 那張不送 → 全部失敗就等於沒有圖，退回瞎的文字鏈。
-- **thinking 一律關（`thinking:{type:"disabled"}` + headroom 0）。** 實測同一張圖：thinking 開著時燒掉 300+ 個 `reasoning_content` token 然後回**空字串**；關掉之後 1.8 s 正確描述。看圖是用看的，不是用想的。
-- 歷史 turn 不重掛圖：舊圖已經在她自己的回覆裡被描述過，重送等於每一輪重新計費。
-- user turn 會多一行「附了 N 張圖片，但你這次看不到內容，別假裝看得到」的註記；vision entry 在送出前把它換成「內容就在下面」。**這行是給瞎的那幾層看的**——沒有它，模型會很開心地編出圖片內容。這行也會進短期記憶，所以她記得剛才有張她沒看到的圖。
-- vision 模型死掉/改名 → 該次回覆退回瞎的文字鏈，聲音不變、只是看不到。Ops signal：`[vision] deepseek model=… images=N` 有出現但 `provider failed label=deepseek:…:vision`。
+追問看圖時，短期問答只用訊息 ID 找回上一輪實際使用的圖片來源，重新檢查頻道、原作者和記憶設定。若只有「點開來看」這類要求，可從同頻道近十分鐘已讀取的訊息找一篇來源明確的公開 Threads 相簿。另一篇連結、另一張圖或來源不明時，請提問者直接回覆原圖。一般接話不會重送圖片。
 
-**圖片從哪來**：@ 她的那則訊息的附件；那則沒附件時，取**被回覆訊息**的附件——「@西寶 這張是什麼」去回覆別人的照片是最常見的送圖方式，而那則訊息自己一張圖都沒有。只吃 DeepSeek 支援的四種格式（jpeg/png/gif/webp），其他格式、超過 `VISION_MAX_BYTES` 的直接跳過（`[vision] skip oversized attachment`）。貼圖片**連結**（embed）目前不算。
+- 額度檢查通過後才下載。只送 JPEG、PNG、GIF、WebP，受 `VISION_MAX_IMAGES`、`VISION_MAX_BYTES`、`VISION_TOTAL_MAX_BYTES` 和下載逾時限制。
+- [視覺模型順序](../src/ai/providers/guild-chain.js)為 DeepSeek vision、Luna vision。用 base64 data URL 組成 `image_url`，只加入最後一則提問。歷史保留文字。DeepSeek 看圖時關閉 thinking，避免推理用完回覆額度。
+- 明確要求看圖、詢問 Threads 相簿或追問已辨識的圖片時，下載或視覺模型全部失敗會直接說看不到。一般附圖聊天仍可由文字模型接手，提示會告知它看不到圖。查日誌時核對 `[vision] loaded`、`images=N` 與供應商標籤的 `:vision`。單看預覽送出紀錄無法確認模型是否收到圖片。
 
 **成本與時段**：一張圖最多 384 tokens、flash 費率。vision entry **尖峰也留在鏈頭**——`AI_PEAK_PREFER_FALLBACK` 是拿來省文字錢的，而再怎麼降級，瞎的 provider 也回答不了「這張是什麼」。但免費 guild 燒完 `AI_FREE_DAILY_LIMIT` 之後連 vision 也不給（額度就是用來擋 owner key 的花費，而圖是比較貴的那半）。
 

@@ -2,6 +2,7 @@ const memoryPrefs = require("../../memory-preferences");
 const { getProvenance } = require("../../message-provenance");
 const { trimDescription } = require("../../utils");
 const { sentReplies } = require("../memory");
+const { threadsGallery } = require("../vision");
 
 const LIVE_WINDOW_MS = 10 * 60_000;
 
@@ -33,7 +34,8 @@ function createLiveReader({ guildId, channelId, botId }) {
     }
     // Other bot posts can only contribute external preview data, never
     // their free text. A failed/deleted reference is not proof of consent.
-    if (!m.embeds?.length && !(direct && m.attachments?.size)) return null;
+    const gallery = direct && threadsGallery(m, botId);
+    if (!m.embeds?.length && !(direct && m.attachments?.size) && !gallery) return null;
     const refId = m.reference?.messageId;
     if (m.reference?.channelId && m.reference.channelId !== channelId) return null;
     let source = messages?.get?.(refId) || m.channel?.messages?.cache?.get?.(refId);
@@ -44,7 +46,9 @@ function createLiveReader({ guildId, channelId, botId }) {
         return null;
       }
     }
-    if (source && (source.author?.bot || source.channelId !== channelId ||
+    if (gallery && (!source || source.id !== refId || !source.author?.id)) return null;
+    if (source && (source.author?.bot || source.system || source.webhookId ||
+        (source.guildId && source.guildId !== guildId) || source.channelId !== channelId ||
         !memoryPrefs.canUseMessage(source, guildId))) return null;
     const hasLink = m.embeds?.some(e => /^https?:\/\//i.test(e.url || e.author?.url || "")) ||
       /https?:\/\//i.test(source?.content || "");
