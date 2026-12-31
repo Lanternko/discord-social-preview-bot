@@ -343,6 +343,124 @@ async function test() {
   });
   assert.equal(turns().length, before);
   assert.doesNotMatch(log(), /送出途中停用/);
+
+  // A different speaker can correct a previous answer. Preserve the actual
+  // question beside the quote even under this test's small context budget.
+  const choice = line("31", "你最喜歡哪個角色？不能是主角");
+  answer = "那我選配角。";
+  await run("31", "<@99> " + choice.content);
+  const choiceReply = Object.assign(sent, replyTo(choice));
+  rows = [choiceReply, choice];
+  await inspect("32", "我又不喜歡，不用留給我", replyTo(choiceReply));
+  const quoted = prompts.at(-1).find(m => m.content.includes("## 對方正在回覆的訊息"));
+  assert.match(quoted.content, /群友31.*不能是主角[\s\S]*你自己稍早說過：「那我選配角/);
+  assert.doesNotMatch(quoted.content, /別當作沒看過/);
+
+  // The recap and its follow-up need the *same* counts. Big unrelated
+  // profiles/hot messages must not displace the evidence behind a number.
+  const recap = line("99", "我自己的窩才 21 條，感覺今天都在別人家。" + "回顧內文".repeat(120));
+  const { buildRecapSources } = load("daily-recap");
+  const counts = buildRecapSources({
+    totalMessages: 21, uniqueAuthors: 1, authorIds: ["31"], topAuthors: [{ name: "甲", count: 21 }],
+    topReacted: [],
+  }, [{ name: "小窩", count: 21 }]);
+  load("message-provenance").recordProvenance(recap.id, {
+    guildId: "g", channelId: channel.id, kind: "今日回顧",
+    sources: [...counts, { messageId: "big", label: "跨年", text: "去誰家".repeat(300) }],
+  });
+  rows = [line("31", "擠滿現場".repeat(300))];
+  await inspect("32", "你去誰家跨年了", replyTo(recap));
+  assert.match(prompt(), /我自己的窩才 21 條[\s\S]*原始資料優先[\s\S]*#小窩（群友合計 21 則）/);
+  assert.doesNotMatch(prompt(), /去誰家去誰家/);
+
+  const link = line("33", "https://www.threads.com/share/xyz");
+  const photo = "https://scontent.cdninstagram.com/photo.jpg";
+  const { resolveOutgoing } = load("discord-io");
+  const outgoing = await resolveOutgoing({ threadsCard: {
+    canonicalUrl: "https://www.threads.com/@author/post/ABC",
+    metadata: { author: "author", text: "說明", images: [photo] },
+  } }, {}, { renderThreadsCard: async () => Buffer.from("caption") });
+  const card = line("99", "", {
+    ...replyTo(link), components: outgoing.components,
+    attachments: new Collection([["id", { name: outgoing.files[0].name, url: "https://cdn.discordapp.com/threads.png" }]]),
+  });
+  const another = line("34", "https://www.threads.com/share/other");
+  const downloads = [];
+  const model = global.fetch;
+  let expired = false, failVision = false;
+  global.fetch = async (url, opts) => {
+    if (opts.body) {
+      if (failVision) {
+        const final = JSON.parse(opts.body).messages.at(-1).content;
+        if (Array.isArray(final)) return new Response("vision failed", { status: 400 });
+      }
+      return model(url, opts);
+    }
+    downloads.push([url, opts.redirect]);
+    if (expired) return new Response(null, { status: 403 });
+    return new Response(Uint8Array.of(1, 2, 3), { headers: { "content-type": "image/jpeg" } });
+  };
+  const expectPhoto = () => {
+    assert.deepEqual(downloads.splice(0), [[photo, "error"]]);
+    const content = prompts.at(-1).at(-1).content;
+    assert.equal(content[1].image_url.url, "data:image/jpeg;base64,AQID");
+    assert.doesNotMatch(JSON.stringify(prompts.at(-1)), /cdninstagram\.com|threads\.png/);
+  };
+  rows = [card, link];
+  answer = "這張有看到了。";
+  await run("31", "<@99> 你對這張有什麼看法", replyTo(card));
+  expectPhoto();
+  assert.match(turns().at(-2).content, /當時有附圖/);
+  assert.doesNotMatch(turns().at(-2).content, /這次看不到|內容就在下面/);
+  const photoReply = sent;
+  await inspect("32", "這張圖是什麼", replyTo({
+    ...link, embeds: [{ thumbnail: { url: "https://cdn.discordapp.com/avatar.png" } }],
+  }));
+  expectPhoto();
+  rows = [another, photoReply, card, link];
+  await inspect("32", "點開來看", replyTo(photoReply));
+  expectPhoto();
+  await inspect("32", "晚安", replyTo(photoReply));
+  assert.equal(downloads.length, 0, "ordinary conversation does not re-send images");
+  answer = "我只聽群友說過。";
+  await run("31", "<@99> 有什麼看法");
+  const textReply = sent;
+  const beforeMissing = prompts.length;
+  await run("32", "<@99> 點開來看", replyTo(textReply));
+  assert.match(sent.content, /直接回覆有圖/);
+  assert.equal(prompts.length, beforeMissing, "ambiguous albums must not reach a blind provider");
+  assert.equal(downloads.length, 0);
+  rows = [textReply, card, link];
+  answer = "找到了相簿的圖。";
+  await run("32", "<@99> 點開來看", replyTo(textReply));
+  expectPhoto();
+  assert.doesNotMatch(log(), /cdninstagram\.com|base64|threads\.png/);
+  expired = true;
+  assert.match(await inspect("32", "點開來看", replyTo(card)), /沒看到圖/);
+  expired = false;
+  failVision = true;
+  assert.match(await inspect("32", "點開來看", replyTo(card)), /沒看到圖/);
+  failVision = false;
+  assert.equal(prompts.length, beforeMissing + 1, "no blind retries on a failed photo");
+  downloads.length = 0;
+  rows = [card, link];
+  denied = "32";
+  assert.match(await inspect("32", "點開來看", replyTo(card)), /直接回覆有圖/);
+  denied = null;
+  assert.match(await inspect("32", "點開來看", replyTo({ ...card, channelId: "elsewhere" })), /直接回覆有圖/);
+  rows = [card, link].map(row => ({ ...row, createdTimestamp: Date.now() - 610000 }));
+  assert.match(await inspect("32", "點開來看"), /直接回覆有圖/);
+  rows = [card, link];
+  prefs.setEnabled("g", "33", false);
+  assert.match(await inspect("32", "點開來看", replyTo(photoReply)), /直接回覆有圖/);
+  assert.match(await inspect("32", "點開來看"), /直接回覆有圖/);
+  assert.equal(downloads.length, 0);
+  memory.deleteUserTurns("g", "33");
+  assert.doesNotMatch(log(), /這張有看到了|找到了相簿的圖/);
+  global.fetch = model;
+
+  rows = [];
+  answer = "我在。";
   // Exercise the actual mention pipeline, including the final Discord
   // payload, the receipt used as history and timing on failure.
   const output = console.log;

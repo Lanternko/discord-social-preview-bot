@@ -30,7 +30,7 @@ CommonJS modules under `src/`. Entry point is [src/index.js](../src/index.js); e
 | 任務 | 模組 |
 |---|---|
 | 指令 | [註冊](../src/discord/commands/registry.js)、[派發與說明](../src/discord/commands/dispatch.js)、[方案與金鑰](../src/discord/commands/ai-tier.js)、[管理](../src/discord/commands/admin.js)、[排程](../src/discord/commands/schedule.js)、[記憶](../src/discord/commands/memory.js) |
-| 聊天與模型鏈 | [上下文](../src/ai/chat/context-builder.js)、[供應商與排程鏈](../src/ai/providers/chain-builder.js)、[伺服器用量與視覺](../src/ai/providers/guild-chain.js)、[執行與對沖](../src/ai/providers/runner.js) |
+| 聊天與模型鏈 | [上下文](../src/ai/chat/context-builder.js)、[看圖與追問的圖片來源](../src/ai/chat/image-source.js)、[供應商與排程鏈](../src/ai/providers/chain-builder.js)、[伺服器用量與視覺](../src/ai/providers/guild-chain.js)、[執行與對沖](../src/ai/providers/runner.js) |
 | 萃取與整理 | [提示](../src/ai/memory/prompts.js)、[證據](../src/ai/memory/evidence.js)、[個人萃取](../src/ai/memory/user-extractor.js)、[個人整理](../src/ai/memory/consolidation.js)、[群體萃取與整理](../src/ai/memory/guild-extractor.js)、[待處理排程](../src/ai/memory/backlog.js) |
 | 召回 | [FTS5 索引](../src/storage/search.js)、[概念與斷詞](../src/ai/memory/concepts.js)、[排序](../src/ai/memory/retrieval.js)、[查詢改寫](../src/ai/memory/query-rewrite.js) |
 | SQLite | [連線與交易](../src/storage/database.js)、[結構版本](../src/storage/schema.js)、[問答與事件](../src/storage/history.js)、[檔案與待整理資料](../src/storage/profiles.js)、[排程來源](../src/storage/provenance.js) |

@@ -4929,20 +4929,52 @@ it("daily recap still attributes reacted bot plain text to the bot", () => {
   assert.match(buildRecapPrompt(stats, [], "測試群"), /西寶 在 #閃現/);
 });
 
-it("buildRecapSources: one source per hot message, carrying its context and quoted members", () => {
+it("buildRecapSources: keep counts separate from each hot message and its quoted members", () => {
   const msgs = [
     recapMsg({ id: "q0", ts: 1, author: "小翔", content: "這題答案明明是苗栗" }),
     recapMsg({ id: "q1", ts: 2, author: "西寶", bot: true, content: "📖 閱讀測驗\n劍豪的三義是什麼？\nA. 三億\nB. 苗栗", reactions: [["🅰️", 5]] }),
     recapMsg({ id: "q2", ts: 3, author: "濤濤", content: "我投 B" }),
   ];
   const stats = buildRecapStats(msgs);
-  const sources = buildRecapSources(stats);
+  const [counts, ...sources] = buildRecapSources(stats, [{ name: "閃現", count: 2 }]);
+  assert.deepEqual(counts.authorIds.sort(), ["id-小翔", "id-濤濤"]);
+  assert.match(counts.text, /#閃現（群友合計 2 則）/);
+  assert.match(counts.text, /小翔（1 則）/);
+  assert.doesNotMatch(counts.text, /西寶（\d/);
   assert.equal(sources.length, 1);
   assert.equal(sources[0].messageId, "q1");
   assert.match(sources[0].text, /劍豪的三義/);
   assert.match(sources[0].text, /我投 B/);
   assert.match(sources[0].label, /西寶 在 #閃現/);
   assert.deepEqual(sources[0].authorIds.sort(), ["id-小翔", "id-濤濤", "id-西寶"]);
+});
+
+it("recap questions retain the original channel totals, even without reactions", () => {
+  const stats = buildRecapStats([
+    ...Array.from({ length: 21 }, (_, i) => recapMsg({ id: String(i), author: i ? "甲" : "乙" })),
+    recapMsg({ id: "bot", author: "西寶", bot: true }),
+  ]);
+  const channels = [{ name: "小窩", count: 21 }];
+  const sources = buildRecapSources(stats, channels);
+  assert.equal(sources.length, 1);
+  assert.match(sources[0].text, /不含西寶和其他機器人/);
+  assert.match(sources[0].text, /共 2 位群友，合計 21 則/);
+  assert.match(sources[0].text, /#小窩（群友合計 21 則）/);
+  assert.match(sources[0].text, /甲（20 則）、乙（1 則）/);
+  assert.ok(buildRecapPrompt(stats, channels, "群組").includes(sources[0].text));
+  const store = require("../src/message-provenance");
+  const id = "recap-counts-only";
+  assert.equal(store.recordProvenance(id, {
+    guildId: "counts-guild", channelId: "channel", kind: "今日回顧", sources,
+  }), true);
+  const entry = store.getProvenance(id);
+  entry.sources.unshift({ messageId: "unrelated", label: "去誰家", text: "去誰家".repeat(75) });
+  const block = store.buildProvenanceBlock(entry, "去誰家", { maxChars: 400 });
+  assert.ok(block.length <= 400);
+  assert.match(block, /群友合計 21 則/);
+  assert.doesNotMatch(block, /去誰家/);
+  store.deleteUserProvenance("counts-guild", "id-乙");
+  assert.equal(store.getProvenance(id), null);
 });
 
 it("buildProvenanceBlock: sources the reply talks about go first, nested quiz→story pointer is followed", () => {

@@ -107,6 +107,7 @@ function sentReplies(guildId, channelId) {
         answer.role !== "assistant" || !answer.messageId) continue;
     replies.set(answer.messageId, {
       content: answer.content, sourceIds: exchangeSources(question), at: question.at,
+      imageSourceId: answer.imageSourceId,
     });
   }
   return replies;

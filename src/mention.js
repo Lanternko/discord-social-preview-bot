@@ -13,7 +13,7 @@ const {
 } = require("./stickers");
 const { t, fortuneLabel, fortuneComments } = require("./system-text");
 const { getGuildAiChatMode } = require("./ai-chat-store");
-const { isRepostRankingRequest, buildRepostRanking } = require("./repost-ranking");
+const { parseRepostRankingRequest, buildRepostRanking } = require("./repost-ranking");
 
 const FORTUNE_RESULTS = [
   { label: "大大吉", weight: 1 },
@@ -148,9 +148,10 @@ async function replyToMention(message, client, timing) {
     return fixed(t("mention.apology"), "fixed");
   }
 
-  if (isRepostRankingRequest(intentText)) {
+  const ranking = parseRepostRankingRequest(intentText);
+  if (ranking) {
     timing.route = "repost";
-    return fixed(await buildRepostRanking(message), "fixed");
+    return fixed(await buildRepostRanking(message, ranking), "fixed");
   }
 
   const skill = detectSkill(intentText);

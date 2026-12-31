@@ -1651,6 +1651,51 @@ async function main() {
     assert.deepEqual(collectFromEmbeds({ embeds: [] }), []);
   });
 
+  it("uses only the public Threads album, even when Discord rewrites the text card URL", () => {
+    const { MediaGalleryComponent, ComponentType } = require("discord.js");
+    const ask = { ...fakeMessage([]), client: { user: { id: "bot" } } };
+    const item = (url, proxy_url, spoiler = false) => ({ media: { url, proxy_url }, spoiler });
+    const gallery = (...items) => new MediaGalleryComponent({ type: ComponentType.MediaGallery, items });
+    const first = "https://images-ext-1.discordapp.net/external/image.jpg?sig=1";
+    const second = "https://scontent.cdninstagram.com/photo.jpg";
+    const link = { type: ComponentType.TextDisplay, content: "<https://www.threads.com/@user/post/ABC>\n> 譯文" };
+    const caption = gallery(item("https://cdn.discordapp.com/attachments/1/2/threads.png"));
+    const post = {
+      ...fakeMessage([imageAttachment({ name: "threads.png" })]), author: { id: "bot" },
+      components: [link, caption, gallery(
+        item("https://scontent.fbcdn.net/a.jpg", first), item("https://scontent.fbcdn.net/a.jpg", first),
+        item("https://cdninstagram.com.invalid/b.jpg"), item("https://x@fbcdn.net/b.jpg"),
+        item("https://fbcdn.net:8080/b.jpg"), item("http://fbcdn.net/b.jpg"),
+        item("https://fbcdn.net/hidden.jpg", null, true), item(second),
+      )],
+    };
+    const found = collectVisionImages(ask, post);
+    assert.deepEqual(found.map(i => i.url), [first, second]);
+    const content = attachImagesToTurns([{ role: "user", content: "圖裡有什麼" }], found)[0].content;
+    assert.match(content[0].text, /相簿第 1、8 張原圖/);
+    assert.equal(collectVisionImages({ ...ask, ...fakeMessage([imageAttachment()]) }, post)[0].url, imageAttachment().url);
+    post.components[2] = gallery(item("https://other.example/picture.jpg"));
+    assert.deepEqual(collectVisionImages(ask, post), [], "do not substitute threads.png");
+    post.components[2] = gallery(...Array.from({ length: 12 }, (_, i) => item(second + "?i=" + i)));
+    assert.equal(collectVisionImages(ask, post).length, VISION_MAX_IMAGES);
+    post.attachments.clear();
+    assert.deepEqual(collectVisionImages(ask, { ...post, author: { id: "other" } }), []);
+    assert.deepEqual(collectVisionImages(ask, {
+      ...post, ...fakeMessage([imageAttachment({ name: "SPOILER_threads.png" })]),
+      components: [{ type: ComponentType.Container, spoiler: true, components: post.components }],
+    }), []);
+  });
+
+  it("only seeks a recent gallery for visual requests", () => {
+    const { asksToSeeImage } = require("../src/ai/chat/image-source");
+    for (const text of ["點開來看", "你再放大看一下", "這張圖是什麼", "那第二張呢", "幫我看一下照片"]) {
+      assert.equal(asksToSeeImage(text), true, text);
+    }
+    for (const text of ["那你有什麼看法", "你看圖書館幾點關門", "這張票是誰的", "我喜歡看照片", "不要點開來看"]) {
+      assert.equal(asksToSeeImage(text), false, text);
+    }
+  });
+
   await itAsync("takes an embed picture's type from the download header", async () => {
     const originalFetch = global.fetch;
     const headers = (type) => ({ get: (h) => (h === "content-type" ? type : null) });

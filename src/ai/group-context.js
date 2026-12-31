@@ -28,7 +28,7 @@ async function fetchGroupContext(channel, count, beforeMessageId, botUserId, opt
     // Overshoot the fetch a bit so bot/empty messages can be filtered out
     // without coming up short. Discord caps fetch at 100.
     messages = await channel.messages.fetch({
-      limit: options.onSamples ? 100 : Math.min(count + 5, 100),
+      limit: options.includeSamples ? 100 : Math.min(count + 5, 100),
       before: beforeMessageId,
     });
   } catch (err) {
@@ -36,7 +36,7 @@ async function fetchGroupContext(channel, count, beforeMessageId, botUserId, opt
     return [];
   }
 
-  options.onSamples?.(messages);
+  options.onMessages?.(messages);
   const formatted = [];
   // discord.js Collection iterates newest-first; filter, cap, then reverse to
   // chronological so the model reads them in the order they were sent.
@@ -212,11 +212,16 @@ function buildGroupContextBlock(entries) {
 // filtered out of group context, so when someone REPLIES to one this is the
 // only way 西寶 sees what she's being asked about. `isSelf` makes her own
 // authorship explicit so she owns the post instead of playing dumb.
-function buildReplyContextBlock({ content, authorName, isSelf } = {}) {
+function buildReplyContextBlock({ content, authorName, isSelf, question } = {}) {
   const text = (content || "").trim();
   if (!text) return "";
   const who = isSelf ? "你自己稍早" : `${authorName || "某人"}稍早`;
-  return `## 對方正在回覆的訊息\n（${who}說過：「${text}」。對方這句話是在回應這段，請據此理解，別當作沒看過。）`;
+  return [
+    "## 對方正在回覆的訊息",
+    question && `當時的提問（引文）：${question}`,
+    `${who}說過：「${text}」`,
+    "請對照現在的提問與原始資料，先前的說法也可能有誤。",
+  ].filter(Boolean).join("\n");
 }
 
 module.exports = {
