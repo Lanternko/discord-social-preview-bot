@@ -126,6 +126,7 @@ async function replyToMention(message, client, timing) {
   const fixed = async (content, outcome) => {
     timing.sending ??= performance.now();
     await message.reply({ content, allowedMentions: { repliedUser: false, parse: [] } });
+    timing.end = performance.now();
     timing.outcome = outcome;
   };
   const fortune = fortuneIntent(intentText);
@@ -181,19 +182,23 @@ async function replyToMention(message, client, timing) {
     });
   });
 
-  if (allowReactionOnly && reactions.length && (!aiReply || reactionRequest) && !formatting?.notice) {
+  const notice = formatting?.notice;
+  const fallback = line => fixed(notice ? line + "\n\n" + notice : line, "fallback");
+  if (allowReactionOnly && reactions.length && (!aiReply || reactionRequest)) {
     timing.sending = performance.now();
-    if (await applyReactions(message, reactions)) {
-      timing.outcome = "reaction";
-      return;
-    }
-    return fixed(t("mention.reactionMiss"), "fallback");
+    if (!await applyReactions(message, reactions)) return fallback(t("mention.reactionMiss"));
+    // A one-time key notice still needs its own delivery. Neither that
+    // notice nor a reaction is a conversation turn.
+    if (notice) return fixed(notice, "reaction");
+    timing.outcome = "reaction";
+    return;
   }
   if (!aiReply) {
     const blank = !text && !message.attachments?.size && !message.stickers?.size && !message.reference?.messageId;
-    const fallback = blank ? pickRandom(t("mention.greeting"))
-      : t(skill?.id === "help" ? "mention.helpRetry" : "mention.retry");
-    return fixed(formatting?.notice ? fallback + "\n\n" + formatting.notice : fallback, "fallback");
+    await fallback(blank ? pickRandom(t("mention.greeting"))
+      : t(skill?.id === "help" ? "mention.helpRetry" : "mention.retry"));
+    await applyReactions(message, reactions);
+    return;
   }
 
   let finalReply = aiReply;

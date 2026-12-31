@@ -6,7 +6,10 @@ const token = new RegExp([
   /<(?:(?:a?:[^\s:<>]+:|[@#][!&]?)\d+|t:\d+(?::\w)?|https?:\/\/[^\s<>]+)>|:\w+:/.source,
   /[[［【]\s*(?:貼圖|贴图|反應|反应|sticker|react(?:ion)?)\s*[:：][^\]］】\n]*[\]］】]/.source,
   /!?\[[^\[\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)/.source,
-  /https?:\/\/[^\s<>`|]+/.source,
+  // Chinese prose can follow an ASCII URL without a space. Keep a Han
+  // path or query value that starts after a separator (e.g. /臺灣, ?q=中文).
+  /https?:\/\/[\w.~:/?#@!$&'()*+,;=%-]*[\w~-](?=\p{Script=Han})/.source,
+  /https?:\/\/[^\s<>`|，。！？、；：「」『』（）【】《》〈〉…]+/.source,
   /(`+|\|\||~~|\*{1,3}|_{1,2})/.source,
 ].join("|"), "iyu");
 

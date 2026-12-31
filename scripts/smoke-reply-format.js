@@ -21,6 +21,7 @@ for (const part of [
   "<:Pepe_OK:1234567890123456789>", "<a:smile:12345678>", "<@!123456789>", "<t:123456789:R>",
   ":Pepe_OK:", "[貼圖:微笑]", "［sticker：微笑］", "【反應：👍】", "[react:Pepe_OK]",
   "https://example.org/page?x=1", "<https://example.org/watch>", "[來源](https://example.org/a_(b))",
+  "https://zh.wikipedia.org/wiki/臺灣", "https://例子.台灣/說明", "https://example.org/find?q=中文",
 ]) {
   const input = "前" + part + " 後面文字";
   for (let limit = 2; limit <= part.length + 1; limit++) {
@@ -29,6 +30,25 @@ for (const part of [
   const fit = fitReplyText(input, part.length + 3);
   assert.ok(fit.startsWith("前" + part) && fit.isWellFormed(), part);
 }
+
+// The URL and the following Chinese sentence often have no whitespace
+// between them. Keep the complete address AND the text that still fits.
+for (const prefix of [
+  "到https://platform.deepseek.com申請金鑰",
+  "詳見https://example.com/help/login查看說明",
+  "請見https://example.com/guide?lang=zh-TW&x=1操作步驟",
+  "參考https://example.com/docs#item完整設定",
+  "連結：https://example.com，",
+  "https://example.com。",
+  "詳見https://example.com:8443/guide?lang=zh-TW&x=1，",
+  "可讀https://zh.wikipedia.org/wiki/臺灣、",
+  "參考**https://example.com**，",
+]) {
+  const input = prefix + "說明".repeat(200);
+  assert.equal(fitReplyText(input, 300), input.slice(0, 299) + "…", prefix);
+}
+assert.equal(fitReplyText("到https://platform.deepseek.com申請金鑰", 12), "到…");
+
 const nested = "注意 ||**這裡是劇情** 還有後續的內容|| 謝謝";
 for (let limit = 1; limit <= nested.length; limit++) {
   const fit = fitReplyText(nested, limit);

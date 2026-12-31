@@ -523,6 +523,42 @@ async function test() {
     assert.match(sent.content, /再問我/);
     assert.equal(log(), prevLog);
 
+    // A pending key notice is independent of the model's reply. Discord
+    // should receive BOTH the reaction and the one-time notice.
+    const keys = load("ai/guild-key-store");
+    const { t } = load("system-text");
+    const rejectKey = () => {
+      keys.setGuildApiKey("g", "synthetic");
+      keys.markGuildKeyRejected("g", 402);
+    };
+    for (const [question, response] of [["謝謝", "[反應:👍]"], ["只按讚就好", "好啊[反應:👍]"]]) {
+      rejectKey();
+      answer = response;
+      const added = [];
+      await run("8", "<@99> " + question, { react: async id => { added.push(id); } });
+      assert.deepEqual(added, ["👍"]);
+      assert.equal(sent.content, t("mention.keyRejected"));
+      assert.match(timings.at(-1), /outcome=reaction/);
+      assert.equal(keys.consumeGuildKeyNotice("g"), false);
+    }
+    rejectKey();
+    answer = "[反應:👍]";
+    await run("8", "<@99> 只按讚就好", { react: async () => { throw Error("denied"); } });
+    assert.equal(sent.content, t("mention.reactionMiss") + "\n\n" + t("mention.keyRejected"));
+    assert.match(timings.at(-1), /outcome=fallback/);
+    keys.removeGuildApiKey("g");
+    const blankReactions = [];
+    await run("8", "<@99>", { react: async id => { blankReactions.push(id); } });
+    assert.ok(t("mention.greeting").includes(sent.content));
+    assert.deepEqual(blankReactions, ["👍"]);
+    assert.equal(log(), prevLog);
+
+    answer = "可用 /schedule add。";
+    await run("8", "<@99> 手機怎麼設定排程？");
+    assert.match(prompt(), /【說明書模式】/);
+    assert.ok(prompts.at(-1).some(m => m.content.includes("<這個伺服器的現況>")));
+    assert.match(timings.at(-1), /route=help media=none outcome=sent/);
+
     guild.stickers.cache.set("123", { name: "微笑", id: "123" });
     answer = "文".repeat(295) + "[貼圖:微笑][反應:👍]";
     await run("8", "<@99> 示範", { reply: async payload => {
@@ -538,9 +574,7 @@ async function test() {
     assert.ok(sent.content.length <= 2000);
     assert.doesNotMatch(sent.content, /Pepe|<:|123456789/);
     assert.equal(turns().at(-1).content, sent.content);
-    const keys = load("ai/guild-key-store");
-    keys.setGuildApiKey("g", "synthetic");
-    keys.markGuildKeyRejected("g", 402);
+    rejectKey();
     await run("8", "<@99> 再說一次");
     assert.ok(sent.content.length <= 2000);
     assert.match(sent.content, /金鑰.*自動恢復/);
@@ -559,7 +593,7 @@ async function test() {
     const { summarizeTimings } = require("./chat-timing");
     const report = await summarizeTimings(["private log line", ...timings]);
     assert.ok(report["chat/none/normal/sent"].count > 1);
-    assert.equal(report["light/none/normal/reaction"].count, 1);
+    assert.equal(report["light/none/normal/reaction"].count, 2);
     assert.equal(report["help/none/normal/fallback"].count, 1);
     assert.doesNotMatch(JSON.stringify(report), /private|deepseek/);
   } finally {

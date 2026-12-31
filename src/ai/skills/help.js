@@ -82,12 +82,16 @@ const HELP_KEYWORD_RE = new RegExp(
 
 function matchHelp(text) {
   if (!text || typeof text !== "string") return false;
-  // Common product chatter should not load the whole bot manual or
-  // prevent a recall query from using its normal search policy.
   const t = text.normalize("NFC");
-  if (/(?:遊戲|手機|電腦|軟體|系統|應用程式|app)/i.test(t)
-      && !/西寶|機器人|[你妳]的|\/(?:ai-|memory|schedule)|\bbot\b/i.test(t)) return false;
-  return HELP_KEYWORD_RE.test(t);
+  if (!HELP_KEYWORD_RE.test(t)) return false;
+  if (/西寶|機器人|[你妳]的|\/(?:ai-|memory|schedule)|\bbot\b/i.test(t)) return true;
+  // The mention has already been removed. A device can just be where
+  // someone wants to use a command, even if they never repeat our name.
+  if (/遊戲|軟體|應用程式|這(?:個|款)\s*app/i.test(t)) return false;
+  if (/手機|電腦|系統|\bapp\b/i.test(t)) {
+    return /指令|排程|額度|限額|金鑰|api ?key|\bcommands?\b|(?:可以|能|怎麼|如何)(?:使用|用|開啟).{0,8}功能/i.test(t);
+  }
+  return true;
 }
 
 // Read per call rather than cached at require time: the files are small, and
