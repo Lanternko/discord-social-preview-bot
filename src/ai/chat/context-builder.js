@@ -84,18 +84,18 @@ async function readScene(message, intentText, access, tierConfig) {
     guildId: message.guildId, channelId: message.channelId, botId: message.client?.user?.id,
   });
   const imitationActive = includeContext && detectImitationIntent(intentText);
-  let sampleMessages;
+  let messages;
   const [ref, liveContextEntries] = await Promise.all([
     includeContext ? fetchReferencedMessage(message) : null,
     includeContext && tierConfig.groupContextCount
       ? fetchGroupContext(access.channel, tierConfig.groupContextCount, message.id, message.client?.user?.id, {
-          read, onSamples: imitationActive ? messages => { sampleMessages = messages; } : null,
+          read, onMessages: rows => { messages = rows; }, includeSamples: imitationActive,
         })
       : [],
   ]);
-  const refInfo = ref && await read(ref, { direct: true });
+  const refInfo = ref && await read(ref, { direct: true, messages });
   const referenced = refInfo ? ref : null;
-  return { liveContextEntries, refInfo, referenced, imitationActive, sampleMessages };
+  return { liveContextEntries, refInfo, referenced, imitationActive, messages, read };
 }
 
 async function buildReplyContext(message, userText, {
@@ -104,8 +104,8 @@ async function buildReplyContext(message, userText, {
   rewrite,
 }) {
   const includeContext = Boolean(access);
-  const { liveContextEntries, refInfo, referenced, imitationActive, sampleMessages } = sceneData;
-  const userTurn = buildUserTurn(message, userText, buildImageNote(images.length));
+  const { liveContextEntries, refInfo, referenced, imitationActive, messages } = sceneData;
+  const userTurn = buildUserTurn(message, userText);
   const scope = conversationScope(message, intentText);
   const recalling = includeHistory && includeContext && AI_LONG_TERM_MEMORY_ENABLED && wantsRecall(intentText);
   const personal = scope.kind === "personal";
@@ -122,13 +122,31 @@ async function buildReplyContext(message, userText, {
   if (referenced) {
     const content = refInfo.kind === "chat" ? refInfo.content
       : refInfo.kind === "preview" ? extractEmbedContext(referenced) : referenced.content;
+    // Keep the speaker and constraints next to the answer across speakers.
+    // Only quote a question already admitted to this channel's live window.
+    const parentId = referenced.reference?.messageId;
+    const question = refInfo.kind === "chat" && parentId &&
+      liveContextEntries.find(e => e.messageId === parentId && e.userId)?.line;
     const render = text => buildReplyContextBlock({
       content: text,
+      question: question && trimDescription(question, 160).toWellFormed(),
       authorName: sanitizeName(referenced.member?.displayName || referenced.author?.globalName || referenced.author?.username),
       isSelf: referenced.author?.id === message.client?.user?.id,
     });
-    const limit = Math.min(500, Math.floor(remaining / 2) - render("x").length + 1);
+    const limit = Math.min(500, Math.floor(remaining / 2)) - render("x").length + 1;
     if (limit > 0 && content) replyBlock = take(render(trimDescription(content, limit).toWellFormed()));
+  }
+
+  // The reply chain leads back to one of her scheduled posts → put what that
+  // post was written from in front of her, so she argues from the originals
+  // instead of from her own summary of them (src/message-provenance.js).
+  let provenanceBlock = "";
+  if (referenced) {
+    const found = await findReplyProvenance(referenced, { channelId: message.channelId, guildId: message.guildId });
+    if (found && found.entry.guildId === message.guildId && found.entry.channelId === message.channelId) {
+      provenanceBlock = take(buildProvenanceBlock(found.entry, userText, { maxChars: remaining }));
+      console.log(`[provenance] reply-chain hit message=${found.messageId} kind=${found.entry.kind} chars=${provenanceBlock.length}`);
+    }
   }
 
   // Opening the brief window must not start passive learning. Also keep
@@ -216,7 +234,7 @@ async function buildReplyContext(message, userText, {
     );
     if (targets.length > 0) {
       const samplesByUser = samplesByAuthor(
-        sampleMessages, access.channel, targets.map(t => t.userId), message.client?.user?.id,
+        imitationActive ? messages : null, access.channel, targets.map(t => t.userId), message.client?.user?.id,
       );
       const enriched = targets.map((t) => ({
         ...t,
@@ -288,18 +306,6 @@ async function buildReplyContext(message, userText, {
   if (!targetBlock) targetCtxSize = 0;
   if (!compareBlock) compareCtxSize = 0;
 
-  // The reply chain leads back to one of her scheduled posts → put what that
-  // post was written from in front of her, so she argues from the originals
-  // instead of from her own summary of them (src/message-provenance.js).
-  let provenanceBlock = "";
-  if (referenced) {
-    const found = await findReplyProvenance(referenced, { channelId: message.channelId, guildId: message.guildId });
-    if (found && found.entry.guildId === message.guildId && found.entry.channelId === message.channelId) {
-      provenanceBlock = take(buildProvenanceBlock(found.entry, userText));
-      console.log(`[provenance] reply-chain hit message=${found.messageId} kind=${found.entry.kind} chars=${provenanceBlock.length}`);
-    }
-  }
-
   // Changing evidence belongs after the reusable conversation prefix. Keep
   // the quoted message and video closest to the question.
   const material = includeContext ? take(extraUserContext) : "";
@@ -307,15 +313,18 @@ async function buildReplyContext(message, userText, {
     !personaOverride && AI_PERSONA === DEFAULT_AI_PERSONA && situationHint(intentText),
     familiarity, guildBlock, profileBlock, material, skillStatus,
     groupBlock, compareBlock, targetBlock, detailBlock, conversation.block,
-    provenanceBlock, replyBlock, video?.block,
+    replyBlock, provenanceBlock, video?.block,
   ];
   const turns = [
     ...history,
     ...context.filter(Boolean).map(content => ({ role: "user", content })),
-    { role: "user", content: userTurn },
+    // Only this call needs the blind-provider warning. Replaying it would
+    // tell a follow-up that even a successful vision answer saw nothing.
+    { role: "user", content: userTurn + buildImageNote(images.length) },
   ];
   return {
-    turns, persona, userTurn, scope, recalling, personal, learningEntries, emojiMap, roster,
+    turns, persona, scope, recalling, personal, learningEntries, emojiMap, roster,
+    userTurn: images.length ? userTurn + "\n（當時有附圖，歷史只保留文字。）" : userTurn,
     stats: `history_before=${history.length} scope=${scope.kind} recall_hits=${conversation.hits} memory_chars=${AI_MEMORY_CONTEXT_CHARS - remaining} group_ctx=${groupContextSize} target_ctx=${targetCtxSize} compare_ctx=${compareCtxSize} details=${detailCtxSize} reply_ctx=${replyBlock ? 1 : 0} provenance=${provenanceBlock ? 1 : 0} images=${images.length} video=${video ? 1 : 0} roster=${roster.length} profile=${profileBlock ? 1 : 0} extra_ctx=${material.length}`,
   };
 }

@@ -197,6 +197,18 @@ const TEXT = {
     ja: "ごめんなさいごめんなさい…わたしが悪かったです…///",
     en: "Sorry, sorry… I know it's my fault…///",
   },
+  "mention.imageMissing": {
+    "zh-TW": "我不確定你指哪張耶。直接回覆有圖的那則，或把原圖貼上來好嗎？",
+    "zh-CN": "我这边没找到你说的那张图。直接回复有图的那条叫我看，或把原图发上来好吗？",
+    ja: "どの画像のことか分からなかったよ。画像がある投稿に返信するか、ここに貼ってくれる？",
+    en: "I can't tell which picture you mean. Could you reply to the post with the picture or attach it here?",
+  },
+  "mention.imageUnavailable": {
+    "zh-TW": "這次我沒看到圖，沒辦法判斷耶。可以再貼一次原圖嗎？",
+    "zh-CN": "这次我没看到图，没办法判断。可以再发一次原图吗？",
+    ja: "今回は画像が見られなかったよ。もう一度貼ってくれる？",
+    en: "I couldn't see the picture this time. Could you attach the original again?",
+  },
   "mention.stickerMiss": {
     "zh-TW": ["欸…我剛剛想丟一張貼圖，結果找不到…", "啊…那張貼圖我沒有啦…", "我本來想貼圖的…算了…"],
     "zh-CN": ["欸…我刚刚想丢一张贴图，结果找不到…", "啊…那张贴图我没有啦…", "我本来想发贴图的…算了…"],

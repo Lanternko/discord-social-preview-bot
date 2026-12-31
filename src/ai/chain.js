@@ -5,6 +5,7 @@ const { trimDescription } = require("../utils");
 const { screenPersonaReply } = require("./meta-leak");
 const { enforceTraditional } = require("../traditional");
 const { getGuildLanguage } = require("../language-store");
+const { t } = require("../system-text");
 const { getTierConfig } = require("../tier-config");
 const videoContext = require("./video-context");
 const { rewriteRecallQuery } = require("./memory/query-rewrite");
@@ -16,7 +17,8 @@ const { recordAliasContext, maybeExtractAliases } = require("./alias-extractor")
 const { appendPendingContext } = require("../guild-profile-store");
 const { resolveCustomEmojis } = require("./emoji-resolver");
 const { extractReactions } = require("./reaction-resolver");
-const { collectFromMessage, loadVisionImages } = require("./vision");
+const { loadImageCandidates } = require("./vision");
+const { findImageSource } = require("./chat/image-source");
 const { isGuildKeyUsable, consumeGuildKeyNotice } = require("./guild-key-store");
 const {
   FALLBACK_CHAIN,
@@ -102,38 +104,41 @@ async function generateAIReply(message, userText, options = {}) {
   }
   const sceneData = await readScene(message, intentText, access, tierConfig);
   const { refInfo, referenced } = sceneData;
-  // A picture attached to the question itself is what she is being asked about.
-  const videoSource = videoQuestion && referenced && collectFromMessage(message).length === 0
+  const photo = await findImageSource(message, intentText, sceneData);
+  const videoSource = videoQuestion && referenced && !photo.own &&
+      !photo.candidates.some(image => image.galleryIndex)
     ? await videoContext.findVideoSource(referenced, {
         channelId: message.channelId,
         guildId: message.guildId,
       })
     : null;
-  let images = videoSource ? [] : await loadVisionImages(message, referenced);
+  if (!current()) return null;
+  if (!videoSource && photo.required && !photo.candidates.length) return t("mention.imageMissing");
 
-  let metered = buildGuildChain(
+  const metered = buildGuildChain(
     message.guildId,
     tierConfig,
     /深入分析|詳細推導|逐步推理/.test(intentText) && !providerOptions.deepSeek
       ? { ...providerOptions, deepSeek: { reasoningEffort: "high" }, glm: { reasoningEffort: "high" } }
       : providerOptions,
-    new Date(),
-    images,
   );
   if (metered.rateLimited) return quotaReply(metered.limitReason);
   // Downloading and transcribing only starts once the quota let this reply
   // through; the frames then get the same vision entries a photo would.
   const video = videoSource ? await videoContext.loadVideoContext(videoSource) : null;
-  if (videoSource) {
-    images = video ? video.images : await loadVisionImages(message, referenced);
-    metered = withVision(metered, message.guildId, images);
-  }
+  const images = video ? video.images : await loadImageCandidates(photo.candidates);
+  const needsImage = !video && photo.required;
+  const { chain } = withVision(metered, message.guildId, images);
+  // A blind provider can still discuss a caption in normal chat, but must
+  // never answer a request to inspect an image after the vision layers fail.
+  const guildChain = needsImage ? chain.filter(entry => entry.options?.images?.length) : chain;
+  if (!current()) return null;
+  if (needsImage && !guildChain.length) return t("mention.imageUnavailable");
   if (video) {
     personaSuffix = [personaSuffix, videoContext.VIDEO_ANSWER_RULES].filter(Boolean).join("\n\n");
     minTokens = Math.max(minTokens, 900);
     minReplyChars = Math.max(minReplyChars, 1500);
   }
-  const guildChain = metered.chain;
   if (guildChain.length === 0) return null;
   const ordinaryChat = !personaOverride && !skillStatus && !suffix && !extraUserContext && !videoQuestion;
   let rewrote = false;
@@ -191,13 +196,17 @@ async function generateAIReply(message, userText, options = {}) {
         committed = true;
         const displayName = message.member?.displayName || message.author?.globalName || message.author?.username;
         const sourceIds = new Set(refInfo?.sourceIds);
+        const imageSourceId = !video && result.provider.options?.images?.length ? photo.id : null;
+        if (imageSourceId) {
+          for (const id of photo.sourceIds || []) sourceIds.add(id);
+        }
         const repliedUser = message.mentions?.repliedUser;
         if (repliedUser?.id && !repliedUser.bot) sourceIds.add(repliedUser.id);
         sourceIds.delete(message.author?.id);
         sourceIds.delete(message.client?.user?.id);
         recordExchange(message.channelId, message.guildId, tierConfig.memoryMaxTurns,
           { content: userTurn, scope, userId: message.author?.id, displayName, sourceIds: [...sourceIds], createdTimestamp: message.createdTimestamp },
-          { content: answer, messageId, userId: message.client?.user?.id, displayName: message.client?.user?.username || "西寶" },
+          { content: answer, messageId, imageSourceId, userId: message.client?.user?.id, displayName: message.client?.user?.username || "西寶" },
         );
         if (AI_LONG_TERM_MEMORY_ENABLED) {
           learnFromReply(message, displayName, userText, answer, personal, learningEntries, [...sourceIds]);
@@ -227,7 +236,7 @@ async function generateAIReply(message, userText, options = {}) {
   console.warn(
     `[ai] chain exhausted (${guildChain.length} providers tried), falling back to hardcoded reply`,
   );
-  return null;
+  return needsImage ? t("mention.imageUnavailable") : null;
 }
 
 function learnFromReply(message, displayName, userText, answer, personal, learningEntries, sourceIds) {

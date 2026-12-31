@@ -121,7 +121,7 @@ const TASK_TYPES = {
       );
       return {
         prompt: buildRecapPrompt(stats, channelStats, guild.name),
-        sources: buildRecapSources(stats),
+        sources: buildRecapSources(stats, channelStats),
       };
     },
   },
