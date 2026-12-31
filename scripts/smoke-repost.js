@@ -13,7 +13,7 @@ const store = require("../src/repost-store");
 const prefs = require("../src/memory-preferences");
 const { eraseUserData } = require("../src/data-erasure");
 const { postKeyOf, policeReposts } = require("../src/repost-police");
-const { isRepostRankingRequest } = require("../src/repost-ranking");
+const { parseRepostRankingRequest } = require("../src/repost-ranking");
 const { handleMention } = require("../src/mention");
 const { handleInteraction, REPOST_POLICE_COMMAND } = require("../src/commands");
 const { runWithLanguage } = require("../src/system-text");
@@ -23,6 +23,7 @@ const READ = [ViewChannel, ReadMessageHistory];
 const bits = (flags) => new PermissionsBitField(flags);
 const NOW = Date.now();
 const HOUR = 3600_000;
+const DAY = 24 * HOUR;
 const URL_A = "https://x.com/a/status/123";
 
 function samePost(...urls) {
@@ -147,8 +148,13 @@ async function testTickets() {
   assert.equal(await policeReposts(post(freshGuild(), "b", "pub"), [URL_A]), false, "other guild");
 
   g = freshGuild();
-  await policeReposts(post(g, "a", "pub", store.REPOST_WINDOW_MS + HOUR), [URL_A]);
+  await policeReposts(post(g, "a", "pub", 7 * DAY + 1), [URL_A]);
   assert.equal(await policeReposts(post(g, "b", "pub"), [URL_A]), false, "older than 7 days");
+  assert.equal(store.getRepostRanking(g.id, ["pub"], NOW)[0].userId, "b", "still counts on the monthly board");
+  assert.deepEqual(store.getRepostRanking(g.id, ["pub"], NOW, 7), []);
+  g = freshGuild();
+  await policeReposts(post(g, "a", "pub", 7 * DAY), [URL_A]);
+  assert.equal(await policeReposts(post(g, "b", "pub"), [URL_A]), true, "exactly 7 days");
 
   // Deleted original: no ticket, and the next poster becomes the original.
   g = freshGuild();
@@ -241,7 +247,9 @@ async function testData() {
   assert.equal(onDisk()[g.id]["x:456"], undefined, "/memory off is not recorded");
   prefs.deleteGuild(g.id);
 
-  assert.ok(store.pruneExpiredSightings(NOW + store.REPOST_WINDOW_MS + 1) >= 1);
+  store.pruneExpiredSightings(NOW + 90 * DAY);
+  assert.equal(onDisk()[g.id]["x:123"].length, 1, "keep through the 90-day boundary");
+  assert.ok(store.pruneExpiredSightings(NOW + 90 * DAY + 1) >= 1);
   assert.deepEqual(onDisk()[g.id], {}, "expired records go, the setting stays");
 
   for (let i = 0; i < 8; i++) {
@@ -253,21 +261,49 @@ async function testData() {
   assert.equal(store.getRepostRanking(g.id, ["pub"], NOW + 8)[0].n, 7, "all seven self-reposts count");
 }
 
+function testRetention() {
+  const g = freshGuild();
+  const record = (key, age) => store.recordSightings(g.id, [key], {
+    messageId: `s${nextId++}`, userId: "one", channelId: "pub", at: NOW - age,
+  });
+  const share = "short:threads/share/old";
+  record("x:expired", 90 * DAY + 1);
+  record(share, 89 * DAY);
+  record("threads:post", 60 * DAY);
+  record("short:threads/share/new", DAY);
+  record("threads:post", 0);
+  const rows = () => statement("SELECT post_key FROM repost_sightings WHERE guild_id=?").all(g.id);
+  assert.equal(rows().length, 4, "a new message prunes only sightings older than 90 days");
+  assert.deepEqual(store.pendingThreadsShares(g.id, NOW), ["short:threads/share/new"]);
+  assert.ok(store.mergeThreadsShare(g.id, share, "threads:post"));
+  assert.equal(store.getRepostRanking(g.id, ["pub"], NOW, 90)[0].n, 2, "merging keeps old sightings");
+  assert.deepEqual(store.getRepostRanking(g.id, ["pub"], NOW), []);
+  assert.throws(() => store.getRepostRanking(g.id, ["pub"], NOW, 91), RangeError);
+  assert.equal(eraseUserData(g.id, "one").reposts, 4);
+  assert.deepEqual(rows(), []);
+}
+
 function testRankingIntent() {
   for (const text of [
     "統計一下 誰是最會巡迴的", "誰最常海巡？", "這禮拜誰巡迴最多次",
     "誰被海巡警察抓最多次？", "誰最愛重複貼連結", "幫我統計一下大家的巡迴次數",
     "海巡排行榜", "重貼次數排名", "最會巡迴的是誰？", "谁最会巡回", "誰最常被海巡？",
-  ]) assert.ok(isRepostRankingRequest(text), text);
+  ]) assert.ok(parseRepostRankingRequest(text), text);
+  for (const [text, days] of [
+    ["這禮拜誰巡迴最多次", 7], ["巡迴週榜", 7], ["海巡周榜", 7], ["最近七天誰最會巡迴", 7],
+    ["巡迴月榜", 30], ["海巡排行榜", 30], ["近三個月誰重貼最多", 90], ["巡迴季榜", 90],
+    ["重貼近 ９０ 天排行榜", 90], ["近 14 天誰最會巡迴", 14], ["巡迴一週排行榜", 7],
+    ["巡迴近一個月排行", 30], ["統計一下近三個月的巡迴次數", 90],
+  ]) assert.equal(parseRepostRankingRequest(text)?.days, days, text);
   for (const text of [
     "誰是最會唱歌的？", "誰最愛巡迴犬", "誰的巡迴演唱會場次最多？", "世界巡迴賽排名",
     "統計一下誰最常去露營", "怎麼開海巡警察", "剛剛又重貼了", "巡迴犬最會做什麼", "誰的文被重貼最多？",
-  ]) assert.equal(isRepostRankingRequest(text), false, text);
+    "月榜", "本季誰唱最多", "誰的世界巡迴演唱會近 30 天場次最多",
+  ]) assert.equal(parseRepostRankingRequest(text), null, text);
 }
 
-async function testRanking() {
-  const g = freshGuild();
-  const ask = async (text = "統計一下 誰是最會巡迴的", channel = "pub") => {
+function rankingQuery(g) {
+  return async (text = "統計一下 誰是最會巡迴的", channel = "pub") => {
     const message = post(g, "reader", channel);
     message.content = `<@!99>  ${text}`;
     const before = g.sent.length;
@@ -276,7 +312,31 @@ async function testRanking() {
     assert.deepEqual(g.sent.at(-1).allowedMentions, { parse: [], repliedUser: false });
     return g.sent.at(-1).content;
   };
-  assert.match(await ask(), /近 7 天.*沒有.*重貼/);
+}
+
+async function testRankingPeriods() {
+  const g = freshGuild();
+  const ask = rankingQuery(g);
+  for (const age of [89, 60, 20, 8, 2, 0]) {
+    await policeReposts(post(g, "123", "pub", age * DAY), [URL_A]);
+  }
+  assert.equal(g.sent.length, 2, "only the last two gaps are within the ticket window");
+  assert.match(await ask(), /近 30 天.*\n#1 <@123>.*3 次/);
+  assert.match(await ask("巡迴週榜"), /近 7 天.*\n#1 <@123>.*1 次/);
+  assert.match(await ask("海巡月榜"), /近 30 天.*\n#1 <@123>.*3 次/);
+  assert.match(await ask("巡迴季榜"), /近 90 天.*\n#1 <@123>.*5 次/);
+  assert.match(await ask("最近 14 天誰重貼最多？"), /近 14 天.*\n#1 <@123>.*2 次/);
+  assert.match(await ask("近 1 天誰最會巡迴"), /近 1 天.*沒有/);
+  assert.match(await ask("近 91 天誰最會巡迴"), /1 到 90 天/);
+  assert.match(await runWithLanguage("en", () => ask("巡迴季榜")), /last 90 days/);
+  store.setRepostPolice(g.id, false);
+  assert.deepEqual(store.getRepostRanking(g.id, ["pub"], NOW, 90), []);
+}
+
+async function testRanking() {
+  const g = freshGuild();
+  const ask = rankingQuery(g);
+  assert.match(await ask(), /近 30 天.*沒有.*重貼/);
   const b = "https://x.com/b/status/456";
   await policeReposts(post(g, "101", "pub2", 4 * HOUR), [URL_A, b]);
   await policeReposts(post(g, "102", "pub", 3 * HOUR), [URL_A, b]);
@@ -284,7 +344,7 @@ async function testRanking() {
   await policeReposts(post(g, "102", "pub", HOUR), ["https://twitter.com/z/status/123"]);
   await policeReposts(post(g, "103", "pub"), [URL_A]);
   const ranking = await ask();
-  assert.match(ranking, /近 7 天.*重貼/);
+  assert.match(ranking, /近 30 天.*重貼/);
   assert.match(ranking, /#1 <@102>.*2 次\n#2 <@101>.*1 次\n#2 <@103>.*1 次/);
   assert.match(await runWithLanguage("en", () => ask("海巡排行榜")), /Reposts/);
   eraseUserData(g.id, "102");
@@ -309,8 +369,8 @@ async function testRanking() {
   g.modIds.delete("reader");
   assert.match(await ask("巡迴排行榜", "priv"), /查不到/);
 
-  record("x:expired", "301", "pub", store.REPOST_WINDOW_MS + HOUR);
-  record("x:expired", "302", "pub", store.REPOST_WINDOW_MS + HOUR);
+  record("x:expired", "301", "pub", 90 * DAY + HOUR);
+  record("x:expired", "302", "pub", 90 * DAY + HOUR);
   record("x:expired", "303", "pub");
   record("x:consent", "304", "pub", 2 * HOUR);
   record("x:consent", "305", "pub");
@@ -338,7 +398,7 @@ async function testCommand() {
     }, {});
     return content;
   };
-  assert.match(await run(null), /海巡警察：開啟/);
+  assert.match(await run(null), /海巡警察：開啟[\s\S]*7 天內重貼[\s\S]*保留 90 天[\s\S]*預設查近 30 天/);
   assert.match(await run("off"), /需要「管理伺服器」/);
   assert.equal(store.isRepostPoliceOn(guildId), true);
   await run("on", [ManageGuild]);
@@ -357,7 +417,9 @@ async function main() {
     await testTickets();
     await testVisibility();
     await testData();
+    testRetention();
     testRankingIntent();
+    await testRankingPeriods();
     await testRanking();
     await testCommand();
     console.log("Repost police checks passed");

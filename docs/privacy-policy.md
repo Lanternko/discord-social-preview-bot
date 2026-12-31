@@ -1,6 +1,6 @@
 # Privacy Policy / 隱私權政策
 
-**Last updated / 最後更新：2026-12-30**
+**Last updated / 最後更新：2026-12-31**
 
 This policy covers the Discord application **西寶** (application ID `1491051091524059316`, "the bot"), operated by an individual developer (GitHub: [Lanternko](https://github.com/Lanternko)). The bot is open source: <https://github.com/Lanternko/discord-social-preview-bot>.
 
@@ -24,7 +24,7 @@ The bot uses Discord's Message Content intent, so it receives the content of mes
 | Purpose | What is read | Kept on disk? |
 |---|---|---|
 | Detect supported links | Message text, checked for URLs | No. Only the URL is processed; a 60-second in-memory record prevents duplicate replies. |
-| Spot reposts (on by default, administrators can disable it with `/repost-police`) | Supported links in messages, who posted them and when | Yes, see section 3. The message text is not kept. |
+| Flag reposts within 7 days and show repost counts by member on request (on by default, administrators can disable it with `/repost-police`) | Supported links in messages, who posted them and when | Yes, see section 3. The message text is not kept. |
 | Answer a mention, reply or command | The message, attached images, and the message being replied to | Yes, see section 3. |
 | Answer a question about a video (only when someone replies to it, mentions the bot and asks) | The replied-to video, uploaded or linked: still frames, its speech as text, and its title and caption | Temporarily, see section 3. |
 | Give the reply context | Up to 8 messages on Brief or 15 on Standard and Detailed from the last 10 minutes in the same channel or thread, including the bot’s replies | Brief uses this window only for the current reply. On Standard and Detailed, short excerpts of member messages may be held until summarised (section 3). |
@@ -47,13 +47,15 @@ When asked to remember, the bot may send relevant excerpts from retained exchang
 | Conversation log | Explicit shared events with author ID and time, messages sent to the bot and its replies, with user ID, display name, time, scope and explicitly mentioned group members’ IDs | 90 days, at most 500 messages per channel including replies. Your own entries are deleted earlier on request (section 6). |
 | Member memory | Per server and per member: display name, short notes about speaking style, frequent topics and interaction preferences, nicknames, and the IDs and times of the messages that support each note | Notes that are not re-confirmed are dropped after roughly 120 to 180 days. Deleted on request (section 6). |
 | Server memory | Per server: frequent topics, interaction style, running jokes, plus short excerpts of recent chat waiting to be summarised | Notes not re-confirmed are dropped after about 60 days. Excerpts are removed once summarised; a member's lines are removed earlier on request (section 6). |
-| Repost records | Only while `/repost-police` is on: an identifier of the linked post, plus the message ID, channel ID, poster's user ID and time | 7 days, removed by a daily clean-up. Deleted at once when an administrator turns the feature off, or on your request (section 6). |
+| Repost records | Only while `/repost-police` is on: an identifier of the linked post, plus the message ID, channel ID, poster's user ID and time | 90 days, removed by a daily clean-up. Deleted at once when an administrator turns the feature off, or on your request (section 6). |
 | Activity count | Per server and per member: display name and number of messages | Until the member deletes it (section 6) or the bot is removed from the server. |
 | Server settings | AI plan, reply language, chat triggers, repost detection, scheduled tasks (including the ID of the user who created each one) | Until changed or removed by a server administrator, or the bot is removed from the server. |
 | Server API key | A DeepSeek API key that an administrator provides with `/ai-key set` | Until removed with `/ai-key remove`, or the bot is removed from the server. Used only for that server's requests. |
 | Usage counters | Number of AI replies and translations per server per day | Reset daily. |
 | Departure record | The ID of a server the bot was removed from, and when | Until that server's data is deleted (30 days), or the bot is added back. |
 | Operational logs | Timestamps, server, channel and user IDs, error details, and occasionally short fragments of content needed for debugging | 14 days. |
+
+**Repost rankings** show up to five members and their repost counts in the channel where someone asks. They cover the last 30 days by default and up to 90 days on request. They use records from that channel and text or announcement channels everyone in the same server can read.
 
 **When the bot is removed from a server**, everything stored for that server (member memory, server memory, conversation log, activity counts, settings, scheduled tasks and API key) is deleted 30 days later. The delay exists so that a server which removes the bot by mistake, or re-invites it to fix permissions, does not lose its memory; adding the bot back within 30 days cancels the deletion. A Discord outage is not treated as removal.
 
@@ -131,7 +133,7 @@ This policy may be updated when the bot's features change. The date at the top s
 | 用途 | 讀取內容 | 是否存到硬碟 |
 |---|---|---|
 | 偵測支援的連結 | 訊息文字（只檢查網址） | 否。只處理網址；另有 60 秒的記憶體紀錄避免重複回覆。 |
-| 抓重複貼文（管理員可用 `/repost-police` 關閉，預設開啟） | 訊息裡支援的連結、貼文者與時間 | 是，見第 3 節；不保存訊息文字。 |
+| 提醒 7 天內重複貼文，並在有人詢問時列出成員重貼次數（管理員可用 `/repost-police` 關閉，預設開啟） | 訊息裡支援的連結、貼文者與時間 | 是，見第 3 節；不保存訊息文字。 |
 | 回應 @、回覆或指令 | 該則訊息、附圖、被回覆的那則訊息 | 是，見第 3 節。 |
 | 回答影片問題（只在有人回覆影片、@西寶 並提問時） | 被回覆的影片（上傳或連結）：截圖、語音轉成的文字、標題與說明 | 暫存，見第 3 節。 |
 | 提供回覆的前文 | 同頻道或討論串近 10 分鐘內的對話，含西寶的回覆。入門最多 8 則，標準、精細最多 15 則 | 入門只將這段前文用於當次回覆。標準與精細可能暫存成員發言片段到整理成摘要為止，見第 3 節。 |
@@ -154,13 +156,15 @@ This policy may be updated when the bot's features change. The date at the top s
 | 對話紀錄 | 手動建立的共同事件、作者 ID 與時間，傳給西寶的訊息與她的回覆，含使用者 ID、顯示名稱、時間、範圍與明確標註的小組成員 ID | 90 天，每頻道最多 500 筆發言（含回覆）；你自己的紀錄可依請求提前刪除（第 6 節）。 |
 | 成員記憶 | 每個伺服器、每位成員：顯示名稱、說話風格／常聊話題／互動偏好的簡短紀錄、暱稱，以及佐證訊息的 ID 與時間 | 沒有再被印證的紀錄約 120 至 180 天後移除；可依請求刪除（第 6 節）。 |
 | 伺服器記憶 | 每個伺服器：常聊話題、互動風格、群內梗，以及等待整理的近期對話短片段 | 沒有再被印證的紀錄約 60 天後移除；片段整理後即刪除，成員的片段可依請求提前刪除（第 6 節）。 |
-| 重複貼文紀錄 | 僅在 `/repost-police` 開啟時：連結所指貼文的代號、訊息 ID、頻道 ID、貼文者的使用者 ID 與時間 | 7 天，由每日清理移除；管理員關閉功能時立即刪除，也可依請求提前刪除（第 6 節）。 |
+| 重複貼文紀錄 | 僅在 `/repost-police` 開啟時：連結所指貼文的代號、訊息 ID、頻道 ID、貼文者的使用者 ID 與時間 | 90 天，每日清理過期紀錄。管理員關閉功能時立即刪除，也可依請求提前刪除（第 6 節）。 |
 | 活躍度統計 | 每個伺服器、每位成員：顯示名稱與訊息數 | 直到成員自行刪除（第 6 節），或西寶被移出該伺服器。 |
 | 伺服器設定 | AI 方案、回覆語言、聊天觸發方式、重複貼文偵測、排程（含建立者的使用者 ID） | 直到管理員更改或移除，或西寶被移出該伺服器。 |
 | 伺服器 API 金鑰 | 管理員用 `/ai-key set` 提供的 DeepSeek 金鑰 | 直到用 `/ai-key remove` 移除，或西寶被移出該伺服器；只用於該伺服器的請求。 |
 | 用量計數 | 每個伺服器每天的 AI 回覆與翻譯次數 | 每日重置。 |
 | 退出紀錄 | 西寶被移出的伺服器 ID 與時間 | 直到該伺服器的資料刪除為止（30 天），或西寶被加回去。 |
 | 運作紀錄 | 時間、伺服器／頻道／使用者 ID、錯誤細節，偶爾含除錯所需的短片段內容 | 14 天。 |
+
+**巡迴榜**會在提問的頻道列出最多 5 位成員及其重貼次數。預設統計近 30 天，最多可查近 90 天。統計只採用提問頻道及同伺服器全員可讀的文字和公告頻道紀錄。
 
 **西寶被移出伺服器時**，該伺服器的所有資料（成員記憶、伺服器記憶、對話紀錄、活躍度統計、設定、排程與 API 金鑰）會在 30 天後刪除。保留這段時間，是為了讓誤踢、或為了調整權限而重新邀請的伺服器不會失去記憶；30 天內把西寶加回來就會取消刪除。Discord 斷線不算移出。
 
