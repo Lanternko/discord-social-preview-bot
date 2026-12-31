@@ -46,6 +46,10 @@ assert.equal(fitReplyText("||**粗體*斜體*** 秘密|| 其他內容", 19), "||
 // Regression: cutting raw marker text at 300 leaked "[貼圖:…". Expansion of
 // one custom emoji can also put a 1,999-character draft over Discord's cap.
 const raw = "文".repeat(295) + "[貼圖:微笑][反應:👍]";
+assert.equal(fitReplyText("好啊[貼圖:微"), "好啊");
+assert.equal(fitReplyText("知道了【反應："), "知道了");
+assert.equal(fitReplyText("長".repeat(292) + "[貼圖:微笑啵啵啵啵啵", 300), "長".repeat(292));
+assert.equal(fitReplyText("我有一張貼圖：河豚"), "我有一張貼圖：河豚");
 const parsed = extractReactions(raw, new Map());
 const reply = extractSticker(parsed.text, new Map([["微笑", { id: "1" }]]));
 assert.equal(parsed.reactions.length, 1);

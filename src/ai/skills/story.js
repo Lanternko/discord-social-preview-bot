@@ -35,9 +35,10 @@ function matchStory(text) {
   const t = text.normalize("NFKC").trim();
   if (!/故事|\bstor(?:y|ies)\b/i.test(t)) return false;
   if (/^(?:床邊|睡前|晚安|小)?故事(?:來一個|時間)?[!~。]*$|^story(?: please)?[!.]*$/i.test(t)) return true;
-  return t.split(/[。!?；;\n]/).some(part => {
+  return t.split(/[。!?;\n]|,(?=\s*(?:再|請|幫我|改|來|[講說寫編]個))/).some(part => {
     if (/(?:不要|不用|別再?|不想|不必|不准).{0,10}(?:講|說|寫|編|聽|故事)|\b(?:don't|do not|stop)\b/i.test(part)) return false;
     if (/\b(?:tell|write|make up|continue|want|another)\b.*\bstor(?:y|ies)\b/i.test(part)) return true;
+    if (/我(?:想|要|來|可以)[講說寫編].*故事|故事.*給[你妳]聽|(?:昨天|剛剛|之前|上次).{0,8}聽[你妳][講說].*故事/.test(part)) return false;
     if (!part.includes("故事") || /故事的?(?:功能|排程|怎麼設定|是誰|怎麼用|真好|好好笑|很(?:有趣|好笑|好看|好聽))/.test(part)) return false;
     return /(?:[講說寫編](?=\s*(?:一|個|則|段|點|篇|短|長|另|關於|有關|睡前|床邊|晚安|小|故事))|(?:幫我|請[你妳]?|可不可以|能不能)[講說寫編]|續寫|改成|想聽|想看|來[一個則篇點段]|給我[一個則篇段]).*故事/.test(part)
       || /故事.{0,12}(?:給我聽|講一[次遍]|續寫|接著[講說寫]|來一[個則篇段])/.test(part);

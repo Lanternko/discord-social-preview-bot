@@ -11,7 +11,11 @@ const token = new RegExp([
 ].join("|"), "iyu");
 
 function fitReplyText(text, limit = 2000) {
-  const body = typeof text === "string" ? text.trim().toWellFormed() : "";
+  // A provider can itself hit its token limit in the middle of a control
+  // marker. The normal resolvers only recognise complete bracket pairs.
+  const body = typeof text === "string" ? text
+    .replace(/[[［【][ \t]*(?:貼圖|贴图|反應|反应|sticker|react(?:ion)?)[ \t]*[:：][^\]］】\n]{0,64}\s*$/iu, "")
+    .trim().toWellFormed() : "";
   const budget = Math.min(2000, Math.floor(limit));
   if (!body || !(budget > 0)) return "";
   if (body.length <= budget) return body;

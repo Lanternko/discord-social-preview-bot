@@ -66,6 +66,7 @@ const SHOULD_MATCH = [
   "幫我寫一個西寶自己被當成貓的故事",
   "你講故事給我聽",
   "請寫科幻故事",
+  "不用抽籤，講個故事吧",
 ];
 
 const SHOULD_NOT_MATCH = [
@@ -88,6 +89,8 @@ const SHOULD_NOT_MATCH = [
   "上面的故事是誰寫的",
   "他說昨天那個故事超無聊",
   "西寶說故事很有趣",
+  "我想講一個故事給你聽",
+  "昨天聽你講故事還挺好笑的",
 ];
 
 check("story skill matches real requests", () => {
