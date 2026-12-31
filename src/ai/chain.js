@@ -145,7 +145,7 @@ async function generateAIReply(message, userText, options = {}) {
   // actual media should disqualify a text question from query rewriting.
   const ordinaryChat = !personaOverride && !skillStatus && !suffix && !extraUserContext && !videoSource && !photo.candidates.length;
   let rewrote = false;
-  const { turns, persona, userTurn, scope, recalling, personal, learningEntries, emojiMap, roster, stats } =
+  const { turns, persona, userTurn, scope, recalling, personal, learningEntries, rankingSourceIds, emojiMap, roster, stats } =
     await buildReplyContext(message, userText, {
       sceneData, access, tierConfig, includeHistory, intentText, images, video, personaSuffix,
       personaOverride, includeEmojiPrompt, stickerCatalog, reactionSink, allowReactionOnly, extraUserContext, skillStatus,
@@ -208,6 +208,7 @@ async function generateAIReply(message, userText, options = {}) {
         committed = true;
         const displayName = message.member?.displayName || message.author?.globalName || message.author?.username;
         const sourceIds = new Set(refInfo?.sourceIds);
+        for (const id of rankingSourceIds) sourceIds.add(id);
         const imageSourceId = !video && result.provider.options?.images?.length ? photo.id : null;
         if (imageSourceId) {
           for (const id of photo.sourceIds || []) sourceIds.add(id);

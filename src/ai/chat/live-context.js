@@ -5,6 +5,23 @@ const { sentReplies } = require("../memory");
 const { threadsGallery } = require("../vision");
 
 const LIVE_WINDOW_MS = 10 * 60_000;
+const MAX_RANKING_REPLIES = 256;
+const rankingReplies = new Map();
+
+// A board is a live Discord reply, not a conversation to save or recall.
+// Keep its original numbers only for the same window as nearby messages.
+function rememberRankingReply(messageId, receipt) {
+  if (rankingReplies.size >= MAX_RANKING_REPLIES) rankingReplies.delete(rankingReplies.keys().next().value);
+  rankingReplies.set(messageId, { ...receipt, at: Date.now(), isRanking: true });
+  setTimeout(() => rankingReplies.delete(messageId), LIVE_WINDOW_MS).unref();
+}
+
+function rankingReply(messageId, guildId, channelId) {
+  const receipt = rankingReplies.get(messageId);
+  if (!receipt || receipt.guildId !== guildId || receipt.channelId !== channelId ||
+      receipt.revision !== memoryPrefs.revision(guildId) || Date.now() - receipt.at > LIVE_WINDOW_MS) return null;
+  return receipt;
+}
 
 // The Discord message supplies ordering and visibility. For our own replies,
 // the receipt supplies clean text and the identities behind it (reply pings
@@ -21,7 +38,7 @@ function createLiveReader({ guildId, channelId, botId }) {
       return { kind: "human", sourceIds: [m.author.id] };
     }
 
-    const receipt = receipts.get(m.id);
+    const receipt = receipts.get(m.id) || rankingReply(m.id, guildId, channelId);
     if (receipt) {
       if (receipt.sourceIds.some(id => !memoryPrefs.allowed(guildId, id, receipt.at))) return null;
       return { kind: "chat", ...receipt };
@@ -82,4 +99,4 @@ function fitLiveContext(entries, budget, render) {
   return { visible, block };
 }
 
-module.exports = { LIVE_WINDOW_MS, createLiveReader, fitLiveContext };
+module.exports = { LIVE_WINDOW_MS, createLiveReader, fitLiveContext, rememberRankingReply };

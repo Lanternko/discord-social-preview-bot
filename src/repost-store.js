@@ -1,5 +1,6 @@
 // A missing setting is on. Disabling also forgets all sightings in that guild.
 const path = require("node:path");
+const memoryPrefs = require("./memory-preferences");
 const { statement, withTransaction } = require("./storage/database");
 const STORE_PATH = path.join(__dirname, "..", "data", "repost-police.json");
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -19,7 +20,11 @@ function setRepostPolice(guildId, on) {
   withTransaction(() => {
     statement("INSERT INTO repost_settings VALUES (?,?) ON CONFLICT DO UPDATE SET enabled=excluded.enabled")
       .run(guildId, Number(on));
-    if (!on) statement("DELETE FROM repost_sightings WHERE guild_id=?").run(guildId);
+    if (!on) {
+      statement("DELETE FROM repost_sightings WHERE guild_id=?").run(guildId);
+      // A later re-enable must not revive boards from the erased data.
+      memoryPrefs.invalidate(guildId);
+    }
   });
 }
 
@@ -56,9 +61,10 @@ function getRepostRanking(guildId, channelIds, now = Date.now(), days = DEFAULT_
     SELECT user_id AS userId, COUNT(DISTINCT message_id) AS n
     FROM visible WHERE position>1 GROUP BY user_id
   )
-  SELECT userId, n, RANK() OVER (ORDER BY n DESC) AS rank
-  FROM totals ORDER BY n DESC, userId LIMIT 5`)
-    .all(guildId, now - days * DAY_MS, now, JSON.stringify(channelIds));
+  SELECT userId, n, RANK() OVER (ORDER BY n DESC) AS rank, f.name
+  FROM totals LEFT JOIN familiarity f ON f.guild_id=? AND f.user_id=totals.userId
+  ORDER BY n DESC, userId LIMIT 5`)
+    .all(guildId, now - days * DAY_MS, now, JSON.stringify(channelIds), guildId);
 }
 
 function recordSightings(guildId, keys, { messageId, channelId, userId, at }) {

@@ -125,9 +125,10 @@ async function replyToMention(message, client, timing) {
   const { text, intentText } = mentionText(message, client);
   const fixed = async (content, outcome) => {
     timing.sending ??= performance.now();
-    await message.reply({ content, allowedMentions: { repliedUser: false, parse: [] } });
+    const sent = await message.reply({ content, allowedMentions: { repliedUser: false, parse: [] } });
     timing.end = performance.now();
     timing.outcome = outcome;
+    return sent;
   };
   const fortune = fortuneIntent(intentText);
   if (fortune === "odds") {
@@ -152,7 +153,13 @@ async function replyToMention(message, client, timing) {
   const ranking = parseRepostRankingRequest(intentText);
   if (ranking) {
     timing.route = "repost";
-    return fixed(await buildRepostRanking(message, ranking), "fixed");
+    let remember;
+    const content = await buildRepostRanking(message, {
+      ...ranking, onReplyReady(commit) { remember = commit; },
+    });
+    const sent = await fixed(content, "fixed");
+    remember?.(sent);
+    return;
   }
 
   const skill = detectSkill(intentText);

@@ -49,6 +49,7 @@ async function fetchGroupContext(channel, count, beforeMessageId, botUserId, opt
       formatted.push({
         line: `[西寶（你）]: ${info.content}`, isSelf: true, userId: null,
         messageId: m.id, at, replyToMessageId: replyTarget(m, channel),
+        ...(info.isRanking && { rankingSourceIds: info.sourceIds }),
       });
       if (formatted.length >= count) break;
       continue;

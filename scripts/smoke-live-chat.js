@@ -356,6 +356,87 @@ async function test() {
   assert.match(quoted.content, /群友31.*不能是主角[\s\S]*你自己稍早說過：「那我選配角/);
   assert.doesNotMatch(quoted.content, /別當作沒看過/);
 
+  // Rankings bypass the LLM. The next turn still needs the exact board
+  // that Discord accepted, with names instead of opaque mention IDs.
+  const reposts = load("repost-store");
+  guild.channels.cache = new Collection([[channel.id, channel]]);
+  const share = userId => reposts.recordSightings("g", ["x:123"], {
+    userId, channelId: channel.id, messageId: String(serial++), at: Date.now(),
+  });
+  recordMessage("g", "41", "黑寶");
+  recordMessage("g", "42", "小@白");
+  recordMessage("g", "45", "小藍");
+  for (const id of ["41", "41", "42", "41", "43", "44", "45"]) share(id);
+  const request = ask("31", "<@99> 巡迴30天排名");
+  const beforeRanking = prompts.length;
+  await handleMention(request, client);
+  const board = Object.assign(sent, replyTo(request));
+  assert.match(board.content, /#1 <@41>.*2 次\n#2 <@42>.*1 次/);
+  assert.equal(prompts.length, beforeRanking);
+  assert.doesNotMatch(log(), /巡迴榜|巡迴30天排名/);
+  share("42"); // Don't silently substitute a fresh query for the original.
+  rows = [board, request];
+  await inspect("31", "有這麼少嗎", replyTo(board));
+  const rankingQuote = prompts.at(-1).find(m => m.content.includes("## 對方正在回覆的訊息"));
+  assert.match(rankingQuote?.content || "", /巡迴30天排名[\s\S]*你自己稍早說過：.*近 30 天巡迴榜[\s\S]*#1 @黑寶.*2 次\n#2 @小＠白.*1 次/);
+  assert.equal(rankingQuote.content.match(/#2 @.*1 次/g).length, 4);
+  assert.match(rankingQuote.content, /#2 @小藍.*1 次[\s\S]*7 天內重貼才開罰/);
+  assert.doesNotMatch(prompt(), /<@4[1-5]>/);
+  answer = "黑寶這次上榜兩次。";
+  await run("32", "<@99> 怎麼只有這幾個人？");
+  assert.match(scene(), /西寶（你）.*巡迴榜[\s\S]*#1 @黑寶.*2 次/);
+  assert.deepEqual(memory.sentReplies("g", channel.id).get(sent.id).sourceIds.sort(),
+    ["31", "32", "41", "42", "43", "44", "45"]);
+
+  // A matching title, a different channel or a copied bot post is not a receipt.
+  rows = [];
+  for (const invalid of [
+    line("99", board.content), { ...board, channelId: "elsewhere" }, { ...board, guildId: "other" },
+    { ...board, author: { id: "88", bot: true } },
+  ]) {
+    await inspect("32", "有這麼少嗎", replyTo(invalid));
+    assert.doesNotMatch(prompt(), /巡迴榜/);
+  }
+  const now = Date.now;
+  try {
+    Date.now = () => now() + 11 * 60_000;
+    await inspect("32", "有這麼少嗎", replyTo(board));
+    assert.doesNotMatch(prompt(), /巡迴榜/);
+  } finally { Date.now = now; }
+  await inspect("32", "有這麼少嗎", replyTo(board));
+  assert.match(prompt(), /你自己稍早說過：.*巡迴榜/);
+  prefs.setEnabled("g", "42", false);
+  rows = [board];
+  await inspect("32", "有這麼少嗎", replyTo(board));
+  assert.doesNotMatch(prompt(), /巡迴榜|黑寶這次上榜兩次/);
+  memory.deleteUserTurns("g", "42");
+  assert.doesNotMatch(log(), /黑寶這次上榜兩次/);
+
+  rows = [];
+  await assert.rejects(run("31", request.content, {
+    reply: async () => { throw Error("Ranking send failed"); },
+  }), /Ranking send failed/);
+  await run("31", request.content, {
+    reply: async ({ content }) => {
+      prefs.setEnabled("g", "31", false);
+      return (sent = line("99", content));
+    },
+  });
+  await inspect("32", "有這麼少嗎", replyTo(sent));
+  assert.doesNotMatch(prompt(), /巡迴榜/);
+  prefs.setEnabled("g", "31", true);
+  await run("32", request.content);
+  const freshBoard = sent;
+  await inspect("32", "誰第一？", replyTo(freshBoard));
+  assert.match(prompt(), /#1 @黑寶.*2 次/);
+  reposts.setRepostPolice("g", false);
+  reposts.setRepostPolice("g", true);
+  await inspect("32", "誰第一？", replyTo(freshBoard));
+  assert.doesNotMatch(prompt(), /巡迴榜/);
+  await run("32", request.content);
+  await inspect("32", "真的沒有？", replyTo(sent));
+  assert.match(prompt(), /你自己稍早說過：.*近 30 天.*沒有查到重貼/);
+
   // The recap and its follow-up need the *same* counts. Big unrelated
   // profiles/hot messages must not displace the evidence behind a number.
   const recap = line("99", "我自己的窩才 21 條，感覺今天都在別人家。" + "回顧內文".repeat(120));

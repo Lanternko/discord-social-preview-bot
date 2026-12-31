@@ -1,4 +1,7 @@
 const { openReadSource, publicSource } = require("./memory-access");
+const memoryPrefs = require("./memory-preferences");
+const { mentionName } = require("./ai/chat/mentions");
+const { rememberRankingReply } = require("./ai/chat/live-context");
 const store = require("./repost-store");
 const { t } = require("./system-text");
 const { toTraditional } = require("./traditional");
@@ -30,7 +33,7 @@ function parseRepostRankingRequest(text) {
   return matches ? { days: rankingDays(period?.[1]) } : null;
 }
 
-async function buildRepostRanking(message, { days = store.DEFAULT_RANKING_DAYS } = {}) {
+async function buildRepostRanking(message, { days = store.DEFAULT_RANKING_DAYS, onReplyReady } = {}) {
   const { guild, guildId, channelId } = message;
   if (days < 1 || days > store.REPOST_RETENTION_DAYS) {
     return t("repost.range", { limit: store.REPOST_RETENTION_DAYS });
@@ -46,13 +49,32 @@ async function buildRepostRanking(message, { days = store.DEFAULT_RANKING_DAYS }
       if (channel.id !== channelId && publicSource(channel, guild)) channels.push(channel.id);
     }
     const rows = store.getRepostRanking(guildId, channels, Date.now(), days);
-    if (!rows.length) return t("repost.empty", { days });
     const lines = rows.map(({ rank, userId, n }) => `#${rank} <@${userId}>　${t("repost.count", { n })}`);
-    return t("repost.ranking", { days, lines: lines.join("\n") });
+    const content = rows.length ? t("repost.ranking", { days, lines: lines.join("\n") }) : t("repost.empty", { days });
+    const revision = memoryPrefs.revision(guildId);
+    onReplyReady?.(sent => rememberRanking(message, sent, rows, content, revision));
+    return content;
   } catch (err) {
     console.warn(`[repost] ranking failed guild=${guildId}: ${err.message}`);
     return t("repost.unavailable");
   }
+}
+
+function rememberRanking(message, sent, rows, content, revision) {
+  const { guildId, channelId } = message;
+  if (!sent?.id || revision !== memoryPrefs.revision(guildId) || !memoryPrefs.canUseMessage(message)) return;
+
+  // Suppressed pings may leave Discord's mentions empty. Resolve names
+  // locally, using the same sanitized labels as regular chat.
+  const sourceIds = new Set([message.author.id]);
+  for (const { userId, name } of rows) {
+    sourceIds.add(userId);
+    const fallback = message.guild.members.cache?.get(userId)?.displayName || name || "群友";
+    content = content.replace(`<@${userId}>`, () => `@${mentionName(sent, userId, fallback)}`);
+  }
+  rememberRankingReply(sent.id, {
+    guildId, channelId, revision, content, sourceIds: [...sourceIds],
+  });
 }
 
 module.exports = { parseRepostRankingRequest, buildRepostRanking };
