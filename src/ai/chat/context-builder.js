@@ -137,6 +137,18 @@ async function buildReplyContext(message, userText, {
     if (limit > 0 && content) replyBlock = take(render(trimDescription(content, limit).toWellFormed()));
   }
 
+  // The reply chain leads back to one of her scheduled posts → put what that
+  // post was written from in front of her, so she argues from the originals
+  // instead of from her own summary of them (src/message-provenance.js).
+  let provenanceBlock = "";
+  if (referenced) {
+    const found = await findReplyProvenance(referenced, { channelId: message.channelId, guildId: message.guildId });
+    if (found && found.entry.guildId === message.guildId && found.entry.channelId === message.channelId) {
+      provenanceBlock = take(buildProvenanceBlock(found.entry, userText, { maxChars: remaining }));
+      console.log(`[provenance] reply-chain hit message=${found.messageId} kind=${found.entry.kind} chars=${provenanceBlock.length}`);
+    }
+  }
+
   // Opening the brief window must not start passive learning. Also keep
   // explicit recalls and tagged groups out of the existing intake path.
   const learningEntries = tierConfig.learnGroupContext && !recalling && (personal || scope.kind === "channel")
@@ -294,18 +306,6 @@ async function buildReplyContext(message, userText, {
   if (!targetBlock) targetCtxSize = 0;
   if (!compareBlock) compareCtxSize = 0;
 
-  // The reply chain leads back to one of her scheduled posts → put what that
-  // post was written from in front of her, so she argues from the originals
-  // instead of from her own summary of them (src/message-provenance.js).
-  let provenanceBlock = "";
-  if (referenced) {
-    const found = await findReplyProvenance(referenced, { channelId: message.channelId, guildId: message.guildId });
-    if (found && found.entry.guildId === message.guildId && found.entry.channelId === message.channelId) {
-      provenanceBlock = take(buildProvenanceBlock(found.entry, userText));
-      console.log(`[provenance] reply-chain hit message=${found.messageId} kind=${found.entry.kind} chars=${provenanceBlock.length}`);
-    }
-  }
-
   // Changing evidence belongs after the reusable conversation prefix. Keep
   // the quoted message and video closest to the question.
   const material = includeContext ? take(extraUserContext) : "";
@@ -313,7 +313,7 @@ async function buildReplyContext(message, userText, {
     !personaOverride && AI_PERSONA === DEFAULT_AI_PERSONA && situationHint(intentText),
     familiarity, guildBlock, profileBlock, material, skillStatus,
     groupBlock, compareBlock, targetBlock, detailBlock, conversation.block,
-    provenanceBlock, replyBlock, video?.block,
+    replyBlock, provenanceBlock, video?.block,
   ];
   const turns = [
     ...history,

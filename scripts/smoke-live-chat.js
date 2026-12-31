@@ -353,6 +353,23 @@ async function test() {
   assert.match(quoted.content, /群友31.*不能是主角[\s\S]*你自己稍早說過：「那我選配角/);
   assert.doesNotMatch(quoted.content, /別當作沒看過/);
 
+  // The recap and its follow-up need the *same* counts. Big unrelated
+  // profiles/hot messages must not displace the evidence behind a number.
+  const recap = line("99", "我自己的窩才 21 條，感覺今天都在別人家。" + "回顧內文".repeat(120));
+  const { buildRecapSources } = load("daily-recap");
+  const counts = buildRecapSources({
+    totalMessages: 21, uniqueAuthors: 1, authorIds: ["31"], topAuthors: [{ name: "甲", count: 21 }],
+    topReacted: [],
+  }, [{ name: "小窩", count: 21 }]);
+  load("message-provenance").recordProvenance(recap.id, {
+    guildId: "g", channelId: channel.id, kind: "今日回顧",
+    sources: [...counts, { messageId: "big", label: "跨年", text: "去誰家".repeat(300) }],
+  });
+  rows = [line("31", "擠滿現場".repeat(300))];
+  await inspect("32", "你去誰家跨年了", replyTo(recap));
+  assert.match(prompt(), /我自己的窩才 21 條[\s\S]*原始資料優先[\s\S]*#小窩（群友合計 21 則）/);
+  assert.doesNotMatch(prompt(), /去誰家去誰家/);
+
   const link = line("33", "https://www.threads.com/share/xyz");
   const photo = "https://scontent.cdninstagram.com/photo.jpg";
   const { resolveOutgoing } = load("discord-io");
