@@ -2,7 +2,11 @@
 const path = require("node:path");
 const { statement, withTransaction } = require("./storage/database");
 const STORE_PATH = path.join(__dirname, "..", "data", "repost-police.json");
-const REPOST_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const REPOST_WINDOW_MS = 7 * DAY_MS; // Ticket lookups and short-link retries.
+const REPOST_RETENTION_DAYS = 90;
+const REPOST_RETENTION_MS = REPOST_RETENTION_DAYS * DAY_MS;
+const DEFAULT_RANKING_DAYS = 30;
 const MAX_TICKET_CANDIDATES = 5;
 
 function isRepostPoliceOn(guildId) {
@@ -22,7 +26,7 @@ function setRepostPolice(guildId, on) {
 function findSightings(guildId, key, { messageId, at }) {
   // Limit Discord lookups to the original and four latest alternatives.
   // Dropping the middle rows at write time would undercount frequent reposts.
-  // Select by post key first so SQLite doesn't scan the guild's entire week.
+  // Select by post key first so SQLite doesn't scan the guild's entire history.
   return statement(`WITH matching AS MATERIALIZED (
     SELECT rowid AS seq, message_id AS m, channel_id AS c, user_id AS u, at AS t
     FROM repost_sightings WHERE guild_id=? AND post_key=? AND message_id<>?
@@ -37,7 +41,10 @@ function findSightings(guildId, key, { messageId, at }) {
 
 // Filter before identifying originals: a hidden post must not turn a visible
 // first share into a repost. As with tickets, count a multi-link message once.
-function getRepostRanking(guildId, channelIds, now = Date.now()) {
+function getRepostRanking(guildId, channelIds, now = Date.now(), days = DEFAULT_RANKING_DAYS) {
+  if (!Number.isInteger(days) || days < 1 || days > REPOST_RETENTION_DAYS) {
+    throw new RangeError("Invalid repost ranking period");
+  }
   return statement(`WITH visible AS (
     SELECT s.user_id, s.message_id,
       ROW_NUMBER() OVER (PARTITION BY s.post_key ORDER BY s.at, s.rowid) AS position
@@ -51,14 +58,14 @@ function getRepostRanking(guildId, channelIds, now = Date.now()) {
   )
   SELECT userId, n, RANK() OVER (ORDER BY n DESC) AS rank
   FROM totals ORDER BY n DESC, userId LIMIT 5`)
-    .all(guildId, now - REPOST_WINDOW_MS, now, JSON.stringify(channelIds));
+    .all(guildId, now - days * DAY_MS, now, JSON.stringify(channelIds));
 }
 
 function recordSightings(guildId, keys, { messageId, channelId, userId, at }) {
   if (!isRepostPoliceOn(guildId)) return;
   withTransaction(() => {
     statement("INSERT OR IGNORE INTO repost_settings VALUES (?,1)").run(guildId);
-    statement("DELETE FROM repost_sightings WHERE guild_id=? AND at<?").run(guildId, at - REPOST_WINDOW_MS);
+    statement("DELETE FROM repost_sightings WHERE guild_id=? AND at<?").run(guildId, at - REPOST_RETENTION_MS);
     for (const key of keys) {
       statement("INSERT INTO repost_sightings VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING")
         .run(guildId, key, messageId, channelId, userId, at);
@@ -66,9 +73,12 @@ function recordSightings(guildId, keys, { messageId, channelId, userId, at }) {
   });
 }
 
-function pendingThreadsShares(guildId) {
-  return statement("SELECT DISTINCT post_key FROM repost_sightings WHERE guild_id=? AND post_key LIKE 'short:threads/share/%'")
-    .all(guildId).map(row => row.post_key).filter(k => /^short:threads\/share\/[A-Za-z0-9_-]{1,128}$/.test(k));
+function pendingThreadsShares(guildId, now = Date.now()) {
+  // Keeping older records for rankings should not trigger extra network calls on restart.
+  return statement(`SELECT DISTINCT post_key FROM repost_sightings
+    WHERE guild_id=? AND at BETWEEN ? AND ? AND post_key LIKE 'short:threads/share/%'`)
+    .all(guildId, now - REPOST_WINDOW_MS, now)
+    .map(row => row.post_key).filter(k => /^short:threads\/share\/[A-Za-z0-9_-]{1,128}$/.test(k));
 }
 
 function mergeThreadsShare(guildId, from, to) {
@@ -81,7 +91,7 @@ function mergeThreadsShare(guildId, from, to) {
         .run(guildId, to, row.message_id, row.channel_id, row.user_id, row.at);
     }
     statement("DELETE FROM repost_sightings WHERE guild_id=? AND post_key=? AND at<?")
-      .run(guildId, to, Date.now() - REPOST_WINDOW_MS);
+      .run(guildId, to, Date.now() - REPOST_RETENTION_MS);
     return true;
   });
 }
@@ -95,7 +105,7 @@ function deleteUserSightings(guildId, userId) {
 }
 
 function pruneExpiredSightings(now = Date.now()) {
-  return statement("DELETE FROM repost_sightings WHERE at<?").run(now - REPOST_WINDOW_MS).changes;
+  return statement("DELETE FROM repost_sightings WHERE at<?").run(now - REPOST_RETENTION_MS).changes;
 }
 
 function deleteGuildReposts(guildId) {
@@ -109,7 +119,8 @@ function listGuildIds() {
 function resetCacheForTests() {}
 
 module.exports = {
-  STORE_PATH, REPOST_WINDOW_MS, MAX_TICKET_CANDIDATES, isRepostPoliceOn, setRepostPolice,
+  STORE_PATH, REPOST_WINDOW_MS, REPOST_RETENTION_DAYS, DEFAULT_RANKING_DAYS,
+  MAX_TICKET_CANDIDATES, isRepostPoliceOn, setRepostPolice,
   findSightings, getRepostRanking, recordSightings, pendingThreadsShares, mergeThreadsShare, forgetMessage,
   deleteUserSightings, pruneExpiredSightings, deleteGuildReposts, listGuildIds, resetCacheForTests,
 };

@@ -98,7 +98,7 @@ grep 'chain exhausted' bot.log   # AI chain drained for every mention
 The privacy policy states these numbers; the code that keeps them true is [src/data-retention.js](../src/data-retention.js) (daily sweep, also runs at startup) and [src/data-erasure.js](../src/data-erasure.js). Grep `[retention]`.
 
 - **Turn log** (`exchanges`, `channel_events`): turns older than `AI_TURN_LOG_RETENTION_DAYS` (90) are pruned.
-- **Repost records** (`repost_sightings`): sightings older than 7 days (`REPOST_WINDOW_MS`) are pruned; `/repost-police` off deletes the guild's records at once.
+- **Repost records** (`repost_sightings`) expire after 90 days (`REPOST_RETENTION_DAYS`). Rankings default to the last 30 days. Tickets and startup retries of unresolved Threads shares still look back only 7 days (`REPOST_WINDOW_MS`). Turning off `/repost-police` deletes the guild's records at once.
 - **One-time repost history**: put approved guild channel IDs (one per line) in `data/repost-police.json.request` before restart. The bot consumes it once, indexes supported links from the last seven days without posting, and logs per-channel totals under `[repost-history]`. A failed channel requires a new request.
 - **Guilds the bot left**: `guildDelete` only records the time in `data/guild-departures.json`; the sweep erases that guild's data `GUILD_DATA_RETENTION_DAYS` (30) later, after re-checking the bot is still not a member. Rejoining cancels it. Guilds that left while the bot was down are picked up by comparing the stores against the guild list at sweep time — **so the first sweep after this ships starts the 30-day clock for every guild the bot has ever left.**
 - **排程來源**保留七天。高頻資料已改由 SQLite 交易刪除，舊版 JSON 和 `.bak` 不再更新。低頻設定及排程維持 JSON，於整群交易提交後清除，若檔案操作失敗，離群清理會在下次掃描重試。

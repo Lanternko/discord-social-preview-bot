@@ -64,10 +64,10 @@ const TEXT = {
     en: ({ name, when, link }) => `🚨 Repost police! @${name} already posted this ${when} → ${link}`,
   },
   "repost.ranking": {
-    "zh-TW": ({ lines }) => `**近 7 天巡迴榜｜重貼次數**\n${lines}\n-# 只算本頻道和公開頻道的海巡紀錄。自己重貼也算，一則訊息只算一次。`,
-    "zh-CN": ({ lines }) => `**近 7 天巡回榜｜重复发帖次数**\n${lines}\n-# 只算本频道和公开频道的海巡记录。自己重发也算，一条消息只算一次。`,
-    ja: ({ lines }) => `**過去7日間の再投稿ランキング**\n${lines}\n-# このチャンネルと公開チャンネルの記録が対象。自分の再投稿も含め、1メッセージにつき1回。`,
-    en: ({ lines }) => `**Reposts in the last 7 days**\n${lines}\n-# Records from this channel and public channels only. Self-reposts count. One per message.`,
+    "zh-TW": ({ days, lines }) => `**近 ${days} 天巡迴榜｜重貼次數**\n${lines}\n-# 只算本頻道和公開頻道的海巡紀錄。自己重貼也算，一則訊息只算一次。7 天內重貼才開罰。`,
+    "zh-CN": ({ days, lines }) => `**近 ${days} 天巡回榜｜重复发帖次数**\n${lines}\n-# 只算本频道和公开频道的海巡记录。自己重发也算，一条消息只算一次。7 天内重发才会提醒。`,
+    ja: ({ days, lines }) => `**過去${days}日間の再投稿ランキング**\n${lines}\n-# このチャンネルと公開チャンネルの記録が対象。自分の再投稿も含め、1メッセージにつき1回。注意するのは7日以内の再投稿だけだよ。`,
+    en: ({ days, lines }) => `**Reposts in the last ${days} day${days === 1 ? "" : "s"}**\n${lines}\n-# Records from this channel and public channels only. Self-reposts count. One per message. Tickets only look back 7 days.`,
   },
   "repost.count": {
     "zh-TW": ({ n }) => `${n} 次`,
@@ -76,10 +76,16 @@ const TEXT = {
     en: ({ n }) => `${n} repost${n === 1 ? "" : "s"}`,
   },
   "repost.empty": {
-    "zh-TW": "近 7 天在這裡和公開頻道都沒有查到重貼紀錄。",
-    "zh-CN": "近 7 天在这里和公开频道都没有查到重复发帖记录。",
-    ja: "過去7日間、このチャンネルと公開チャンネルに再投稿の記録はないよ。",
-    en: "I found no reposts here or in public channels in the last 7 days.",
+    "zh-TW": ({ days }) => `近 ${days} 天在這裡和公開頻道都沒有查到重貼紀錄。`,
+    "zh-CN": ({ days }) => `近 ${days} 天在这里和公开频道都没有查到重复发帖记录。`,
+    ja: ({ days }) => `過去${days}日間、このチャンネルと公開チャンネルに再投稿の記録はないよ。`,
+    en: ({ days }) => `I found no reposts here or in public channels in the last ${days} day${days === 1 ? "" : "s"}.`,
+  },
+  "repost.range": {
+    "zh-TW": ({ limit }) => `巡迴榜可以查最近 1 到 ${limit} 天，試試「近 30 天誰重貼最多？」`,
+    "zh-CN": ({ limit }) => `巡回榜可以查最近 1 到 ${limit} 天，试试“近 30 天谁重贴最多？”`,
+    ja: ({ limit }) => `再投稿ランキングの集計期間は1日から${limit}日までだよ。`,
+    en: ({ limit }) => `I can rank reposts for the last 1 to ${limit} days.`,
   },
   "repost.disabled": {
     "zh-TW": "這裡的海巡警察已關閉，沒有紀錄可以排名。",

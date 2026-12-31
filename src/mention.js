@@ -12,7 +12,7 @@ const {
 } = require("./stickers");
 const { t, fortuneLabel, fortuneComments } = require("./system-text");
 const { getGuildAiChatMode } = require("./ai-chat-store");
-const { isRepostRankingRequest, buildRepostRanking } = require("./repost-ranking");
+const { parseRepostRankingRequest, buildRepostRanking } = require("./repost-ranking");
 
 const FORTUNE_RESULTS = [
   { label: "大大吉", weight: 1 },
@@ -113,9 +113,10 @@ async function handleMention(message, client) {
     return;
   }
 
-  if (isRepostRankingRequest(intentText)) {
+  const ranking = parseRepostRankingRequest(intentText);
+  if (ranking) {
     await message.reply({
-      content: await buildRepostRanking(message),
+      content: await buildRepostRanking(message, ranking),
       allowedMentions: { parse: [], repliedUser: false },
     });
     return;
