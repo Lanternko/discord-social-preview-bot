@@ -6,13 +6,15 @@ const path = require("node:path");
 const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "repost-"));
 process.env.XIBAO_DB_PATH = path.join(dir, "xibao.sqlite");
 const { statement, closeDatabase } = require("../src/storage/database");
-const { ChannelType, PermissionsBitField } = require("discord.js");
+const { ChannelType, Collection, PermissionsBitField } = require("discord.js");
 
 process.env.DISCORD_TOKEN ||= "smoke-dummy";
 const store = require("../src/repost-store");
 const prefs = require("../src/memory-preferences");
 const { eraseUserData } = require("../src/data-erasure");
 const { postKeyOf, policeReposts } = require("../src/repost-police");
+const { isRepostRankingRequest } = require("../src/repost-ranking");
+const { handleMention } = require("../src/mention");
 const { handleInteraction, REPOST_POLICE_COMMAND } = require("../src/commands");
 const { runWithLanguage } = require("../src/system-text");
 
@@ -69,6 +71,7 @@ function makeGuild(id) {
     fetch: async (userId) => ({ id: userId, displayName: `名_${userId}` }),
   };
   guild.channels = {
+    cache: channels,
     fetch: async (cid) => {
       if (!channels.has(cid)) throw Object.assign(new Error("Unknown Channel"), { code: 10003 });
       return channels.get(cid);
@@ -77,7 +80,7 @@ function makeGuild(id) {
   guild.addChannel = (cid, { modOnly = false, overwrites = [], type = ChannelType.GuildText, parent } = {}) => {
     const channel = {
       id: cid, guildId: id, type, parent, store: new Map(), isThread: () => Boolean(parent),
-      permissionOverwrites: { cache: new Map(overwrites.map((o) => [o.id, { id: o.id, allow: bits(o.allow ?? []), deny: bits(o.deny ?? []) }])) },
+      permissionOverwrites: { cache: new Collection(overwrites.map((o) => [o.id, { id: o.id, allow: bits(o.allow ?? []), deny: bits(o.deny ?? []) }])) },
       permissionsFor: (who) => bits(!modOnly || who.id === "mod" || guild.modIds.has(who.id) ? READ : []),
     };
     channel.messages = {
@@ -242,11 +245,82 @@ async function testData() {
   assert.deepEqual(onDisk()[g.id], {}, "expired records go, the setting stays");
 
   for (let i = 0; i < 8; i++) {
-    store.recordSightings(g.id, ["x:9"], { messageId: `s${i}`, channelId: "pub", userId: `u${i}`, at: NOW + i });
+    store.recordSightings(g.id, ["x:9"], { messageId: `s${i}`, channelId: "pub", userId: "same", at: NOW + i });
   }
-  const kept = onDisk()[g.id]["x:9"];
-  assert.equal(kept.length, store.MAX_SIGHTINGS_PER_POST);
-  assert.equal(kept[0].m, "s0", "the original poster is never pushed out");
+  const candidates = store.findSightings(g.id, "x:9", { at: NOW + 8 });
+  assert.equal(candidates.length, store.MAX_TICKET_CANDIDATES);
+  assert.deepEqual(candidates.map(s => s.m), ["s0", "s4", "s5", "s6", "s7"]);
+  assert.equal(store.getRepostRanking(g.id, ["pub"], NOW + 8)[0].n, 7, "all seven self-reposts count");
+}
+
+function testRankingIntent() {
+  for (const text of [
+    "統計一下 誰是最會巡迴的", "誰最常海巡？", "這禮拜誰巡迴最多次",
+    "誰被海巡警察抓最多次？", "誰最愛重複貼連結", "幫我統計一下大家的巡迴次數",
+    "海巡排行榜", "重貼次數排名", "最會巡迴的是誰？", "谁最会巡回", "誰最常被海巡？",
+  ]) assert.ok(isRepostRankingRequest(text), text);
+  for (const text of [
+    "誰是最會唱歌的？", "誰最愛巡迴犬", "誰的巡迴演唱會場次最多？", "世界巡迴賽排名",
+    "統計一下誰最常去露營", "怎麼開海巡警察", "剛剛又重貼了", "巡迴犬最會做什麼", "誰的文被重貼最多？",
+  ]) assert.equal(isRepostRankingRequest(text), false, text);
+}
+
+async function testRanking() {
+  const g = freshGuild();
+  const ask = async (text = "統計一下 誰是最會巡迴的", channel = "pub") => {
+    const message = post(g, "reader", channel);
+    message.content = `<@!99>  ${text}`;
+    const before = g.sent.length;
+    await handleMention(message, { user: { id: "99" } });
+    assert.equal(g.sent.length, before + 1);
+    assert.deepEqual(g.sent.at(-1).allowedMentions, { parse: [], repliedUser: false });
+    return g.sent.at(-1).content;
+  };
+  assert.match(await ask(), /近 7 天.*沒有.*重貼/);
+  const b = "https://x.com/b/status/456";
+  await policeReposts(post(g, "101", "pub2", 4 * HOUR), [URL_A, b]);
+  await policeReposts(post(g, "102", "pub", 3 * HOUR), [URL_A, b]);
+  await policeReposts(post(g, "101", "pub2", 2 * HOUR), [b]);
+  await policeReposts(post(g, "102", "pub", HOUR), ["https://twitter.com/z/status/123"]);
+  await policeReposts(post(g, "103", "pub"), [URL_A]);
+  const ranking = await ask();
+  assert.match(ranking, /近 7 天.*重貼/);
+  assert.match(ranking, /#1 <@102>.*2 次\n#2 <@101>.*1 次\n#2 <@103>.*1 次/);
+  assert.match(await runWithLanguage("en", () => ask("海巡排行榜")), /Reposts/);
+  eraseUserData(g.id, "102");
+  assert.doesNotMatch(await ask("誰重貼最多？"), /<@102>/);
+
+  // A hidden original must not change anyone's rank, even when the asker
+  // personally has access to it. A hidden repeat must not appear either.
+  g.modIds.add("reader");
+  g.modIds.add("bot");
+  g.addChannel("restricted", { overwrites: [{ id: "mod", deny: [ReadMessageHistory] }] });
+  const record = (key, userId, channelId, age = HOUR) => store.recordSightings(g.id, [key], {
+    messageId: `s${nextId++}`, userId, channelId, at: NOW - age,
+  });
+  const baseline = await ask();
+  record("x:private", "201", "priv", 2 * HOUR);
+  record("x:private", "202", "pub");
+  record("x:123", "203", "restricted");
+  record("x:123", "204", "priv");
+  record("x:123", "205", "deleted-channel");
+  assert.equal(await ask(), baseline);
+  assert.match(await ask("巡迴排行榜", "priv"), /<@204>/);
+  g.modIds.delete("reader");
+  assert.match(await ask("巡迴排行榜", "priv"), /查不到/);
+
+  record("x:expired", "301", "pub", store.REPOST_WINDOW_MS + HOUR);
+  record("x:expired", "302", "pub", store.REPOST_WINDOW_MS + HOUR);
+  record("x:expired", "303", "pub");
+  record("x:consent", "304", "pub", 2 * HOUR);
+  record("x:consent", "305", "pub");
+  prefs.setEnabled(g.id, "304", false);
+  assert.equal(await ask(), baseline);
+  prefs.setEnabled(g.id, "304", true);
+  assert.equal(await ask(), baseline, "re-enabling memory does not revive old sightings");
+
+  store.setRepostPolice(g.id, false);
+  assert.match(await ask(), /海巡警察.*關閉/);
 }
 
 async function testCommand() {
@@ -283,6 +357,8 @@ async function main() {
     await testTickets();
     await testVisibility();
     await testData();
+    testRankingIntent();
+    await testRanking();
     await testCommand();
     console.log("Repost police checks passed");
   } finally {
