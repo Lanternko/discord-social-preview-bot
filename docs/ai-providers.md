@@ -19,7 +19,8 @@ DeepSeek is selected per guild, then Kimi (when enabled) and the shared fallback
    - A guild with its own `/ai-key` pays with it on every tier, 入門 included (no daily limit).
    - **Rejected guild key (401/402/403) → demoted to 入門.** `trackGuildKey` marks it in `data/guild-api-keys.json` (`rejectedAt`); `getTierConfig` then returns brief budgets (`demotedFrom` = stored tier) and the chain uses owner flash + daily limit. The stored tier is untouched. After `KEY_RECHECK_MS` (6 h) the key gets one real call again — success restores the tier, so a top-up heals itself; `/ai-key set` clears it at once. The channel gets a one-time `-#` notice. Grep `[ai-key]`.
    - The circuit breaker keys guild-key entries by `circuitKey` (`…:guild:<guildId>`), not by label — they all share one label, and keying on it let one dead key cool down every other guild's working key.
-3. 所有聊天方案先以 `DEEPSEEK_CHAT_REASONING_EFFORT`（預設 `low`）呼叫，再由同模型、同金鑰的 `:direct` 關閉思考並把額外預算清零。金鑰被拒就略過該金鑰的重試。這兩層共用一次回覆額度。
+3. 一般聊天先以 `DEEPSEEK_CHAT_REASONING_EFFORT`（預設 `low`）呼叫，再由同模型、同金鑰的 `:direct` 關閉思考並把額外預算清零。金鑰被拒就略過該金鑰的重試。這兩層共用一次回覆額度。
+   - 沒有附件、貼圖、其他使用者提及或引用的簡短招呼與應答，優先使用同一把金鑰的 `:direct`，失敗時保留原推理層。這類訊息走到 `gpt-5.6-luna` 或 `gpt-6-luna` 時使用 `none` 和零額外預算。計費、尖峰排序、技能與圖片處理不變。
 4. 其後依設定接 Kimi、OpenAI、Groq 和 Gemini。尖峰時段的順序調整見下文。
 
 背景別名與觀察萃取用 `MEMORY_PROVIDER_CHAIN`。Luna 固定傳 `none`（`gpt-5-nano` 傳 `minimal`）且額外推理預算為 0，獨立於聊天用的 `OPENAI_REASONING_EFFORT`。後備 DeepSeek 直接停用思考。
@@ -159,6 +160,7 @@ DeepSeek 2026-08-21 開的那個實驗性 endpoint `deepseek-v4-flash-vision-exp
 Log prefix: `[ai]`.
 
 - Startup: `[ai] chain=<a> → <b> → ... timeout=<ms>`
+- 從收到 Discord 訊息到送出回覆，每次提及記一行 `[chat-timing]`。記錄路由、媒體、結果、供應商、失敗層數、回想與改寫旗標，以及準備、模型鏈、後處理、送出和全程毫秒數。不記錄本文、搜尋詞與成員 ID。送出文字後的記憶寫入和按表情不計入等待。用 `node scripts/chat-timing.js < bot.log` 在本機依路由、媒體、回想類別及結果統計筆數與全程 P50、P95，並看各階段 P95。各階段的分位數不可直接相加。
 - Per reply: `[ai] used <provider>:<model> tier=<tier> premium=<bool> len=<chars> history_before=<N> group_ctx=<N> roster=<N> profile=<0|1>` (N = prior turns injected)
 - Per call: `x-ratelimit-remaining-{tokens,requests}` from Groq/DeepSeek when provided (`logRateHeaders()`) — live quota drain.
 - Chain exhausted: `[ai] chain exhausted (X providers tried), falling back to hardcoded reply` — **the ops signal** to grep for.

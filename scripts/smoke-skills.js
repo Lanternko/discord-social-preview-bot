@@ -65,11 +65,10 @@ const SHOULD_MATCH = [
   "寫一篇關於下雨天的小故事",
   "幫我寫一個西寶自己被當成貓的故事",
   "你講故事給我聽",
+  "請寫科幻故事",
+  "不用抽籤，講個故事吧",
 ];
 
-// Detection is recall-only: a message that merely MENTIONS 故事 loads the pack
-// on purpose, and the craft block's veto clause sends her back to ordinary
-// chat. These are the ones that must not even load it.
 const SHOULD_NOT_MATCH = [
   "今天天氣真好",
   "晚餐要吃什麼",
@@ -78,15 +77,25 @@ const SHOULD_NOT_MATCH = [
   "history repeats itself",
   "",
   null,
-];
-
-// Loaded on purpose even though they are commentary, not requests — 西寶 vetoes
-// them at generation time. Listed so a future "tightening" has to face them.
-const LOADS_AND_LETS_HER_DECIDE = [
+  "昨天那個故事好好笑",
+  "不用講故事了",
+  "我不想聽故事",
+  "I liked that story!",
+  "我更新了遊戲就不能玩了",
+  "這遊戲的新功能好爛",
+  "我的手機系統更新了",
+  "手機遊戲的新功能好難用",
+  "電腦更新完一直當機",
+  "這款遊戲的指令怎麼用？",
+  "這個 app 的通知權限怎麼設定？",
   "剛剛那個故事很好笑",
   "你昨天的故事我很喜歡",
   "這個故事的結局太扯了",
   "上面的故事是誰寫的",
+  "他說昨天那個故事超無聊",
+  "西寶說故事很有趣",
+  "我想講一個故事給你聽",
+  "昨天聽你講故事還挺好笑的",
 ];
 
 check("story skill matches real requests", () => {
@@ -97,18 +106,15 @@ check("story skill matches real requests", () => {
   }
 });
 
-check("story skill ignores chat with no story keyword at all", () => {
+check("commentary and negative requests do not start a skill", () => {
   for (const text of SHOULD_NOT_MATCH) {
     assert.equal(detectSkill(text), null, `unexpected skill match for: ${text}`);
   }
 });
 
-check("story skill loads on commentary and lets her veto", () => {
-  for (const text of LOADS_AND_LETS_HER_DECIDE) {
-    const skill = detectSkill(text);
-    assert.ok(skill, `expected the pack to load for: ${text}`);
-    assert.equal(skill.id, "story");
-  }
+check("a topic mentioning an update can still be a story", () => {
+  assert.equal(detectSkill("講一個關於更新的故事")?.id, "story");
+  assert.equal(detectSkill("你說故事的功能怎麼設定")?.id, "help");
 });
 
 check("chat pack carries the veto clause", () => {
@@ -443,6 +449,10 @@ check("help skill matches questions about 西寶 herself", () => {
     "有什麼功能",
     "最近有什麼更新",
     "每天可以用幾次",
+    "手機怎麼設定排程？",
+    "系統額度還有幾次？",
+    "在手機上可以用哪些指令？",
+    "電腦版可以用哪些功能？",
     "額度用完了怎麼辦",
     "deepseek key 要怎麼設定",
     "API key 放哪裡",
@@ -511,6 +521,31 @@ check("help changelog: newest entries only, comments stripped", () => {
 check("help status block handles DMs", () => {
   assert.match(help.buildGuildStatusBlock(null), /私訊/);
 });
+
+asyncChecks.push([
+  "help and both status commands agree on the effective tier, model and reset",
+  async () => {
+    const { handleTierCommand, handleAiKeyCommand } = require("../src/discord/commands/ai-tier");
+    const { DEEPSEEK_MODEL_FREE, AI_FREE_DAILY_LIMIT } = require("../src/config");
+    const guild = { name: "測試", id: "synthetic-help-status" };
+    const reports = [help.buildGuildStatusBlock(guild)];
+    const interaction = {
+      inGuild: () => true, guildId: guild.id,
+      options: { getString: () => null, getSubcommand: () => "status" },
+      reply: ({ content }) => reports.push(content),
+    };
+    await handleAiKeyCommand(interaction);
+    await handleTierCommand(interaction);
+    assert.equal(reports.length, 3);
+    for (const report of reports) {
+      assert.match(report, /目前方案：入門/);
+      assert.ok(report.includes(DEEPSEEK_MODEL_FREE));
+      assert.ok(report.includes("0 / " + AI_FREE_DAILY_LIMIT));
+      assert.match(report, /暫停 AI 回覆.*台北時間每天 0 點重置/);
+      assert.doesNotMatch(report, /備用模型|無限制|（pro）/);
+    }
+  },
+]);
 
 asyncChecks.push([
   "help pack raises the reply budget for 入門",

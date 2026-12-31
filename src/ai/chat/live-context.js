@@ -72,7 +72,14 @@ function fitLiveContext(entries, budget, render) {
     visible.unshift({ ...entry, line });
     left -= line.length;
   }
-  return { visible, block: render(visible) };
+  // Reply labels depend on which earlier messages survived. Charge them to
+  // this same budget and renumber whenever a parent drops out of the window.
+  let block = render(visible);
+  while (visible.length && block.length > budget) {
+    visible.shift();
+    block = render(visible);
+  }
+  return { visible, block };
 }
 
 module.exports = { LIVE_WINDOW_MS, createLiveReader, fitLiveContext };

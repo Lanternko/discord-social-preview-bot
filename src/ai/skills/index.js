@@ -16,10 +16,9 @@
 const help = require("./help");
 const story = require("./story");
 
-// help before story: 「床邊故事怎麼設定」 is a question about the feature, not a
-// request for a story. The reverse collision (「講一個關於更新的故事」) is rarer,
-// and help's veto clause still lets her answer it as chat.
-const SKILLS = [help, story];
+// A specific story request may name a help keyword as its topic. Asking
+// how to configure scheduled stories still falls through to help.
+const SKILLS = [story, help];
 
 // Returns the first skill whose trigger the text matches, or null.
 function detectSkill(text) {

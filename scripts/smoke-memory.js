@@ -173,6 +173,19 @@ async function test() {
   assert.equal(calls.length, beforeRewrite + 3, "do not send retrieved content after revocation");
   denied = null;
   onRewrite = null;
+  // A question mark makes this a video QA candidate. Verify the actual
+  // mention path still rewrites when there is no video.
+  const client = { user: { id: "99", bot: true } };
+  const beforeMention = calls.length;
+  await load("mention").handleMention({
+    id: "321", client, guild, guildId: "g", channel, channelId: channel.id,
+    author: { id: "1", username: "甲" }, member: { id: "1" },
+    content: "<@99> 你還記得園藝課嗎？", createdTimestamp: Date.now(),
+    reply: async ({ content }) => ({ id: "322", content }),
+  }, client);
+  assert.equal(calls.length, beforeMention + 2);
+  assert.equal(calls.at(-2)[1].content, "園藝課");
+  assert.match(JSON.stringify(calls.at(-1)), /白玫瑰/);
   await run("1", "event", "週末種花");
   const raced = await memory.lookupConversation({ ...request, query: "你還記得園藝課嗎" }, async () => {
     await run("1", "off");

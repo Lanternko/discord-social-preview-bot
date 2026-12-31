@@ -1,4 +1,5 @@
-const { mentionText } = require("./ai/chat/mentions");
+const { fitReplyText } = require("./ai/chat/reply-format");
+const { mentionText, fortuneIntent, smallTalk } = require("./ai/chat/mentions");
 const { pickRandom } = require("./utils");
 const { generateAIReply, isQuotaReply } = require("./ai/chain");
 const { detectSkill, buildSkillContext } = require("./ai/skills");
@@ -41,14 +42,17 @@ function drawFortune() {
 // build and send, and a library file can go missing on disk — both 400 the
 // whole message. Losing the sticker is fine, losing the reply is not, so a
 // failed send is retried once as text-only.
-async function sendAIReply(message, aiReply, stickerCatalog) {
-  const { text, sticker } = extractSticker(aiReply, stickerCatalog);
+async function sendAIReply(message, aiReply, stickerCatalog, { maxChars = 2000, notice = "" } = {}) {
+  const { text: body, sticker } = extractSticker(aiReply, stickerCatalog);
+  const suffix = notice ? `\n\n${notice}` : "";
+  const text = fitReplyText(body, Math.min(maxChars, 2000) - suffix.length);
+  const content = text + (text ? suffix : notice);
   const base = { allowedMentions: { repliedUser: false, parse: [] } };
   // Used when there's no sticker to send, and again when sending one failed.
   // A reply that was ONLY a sticker token leaves no text behind — say a line
   // rather than posting silence or leaking the raw "[貼圖:…]" token.
-  const textOnly = text
-    ? { ...base, content: text }
+  const textOnly = content
+    ? { ...base, content }
     : { ...base, content: pickRandom(t("mention.stickerMiss")) };
 
   const stickerPayload = buildStickerSendPayload(sticker);
@@ -62,7 +66,7 @@ async function sendAIReply(message, aiReply, stickerCatalog) {
     // case, and Discord accepts a message with stickers/files but no text.
     const sent = await message.reply({
       ...base,
-      ...(text ? { content: text } : {}),
+      ...(content ? { content } : {}),
       ...stickerPayload,
     });
     return { sent, text };
@@ -78,124 +82,145 @@ async function sendAIReply(message, aiReply, stickerCatalog) {
 // the reply: a missing AddReactions permission or a deleted emoji must never
 // cost the reply itself.
 async function applyReactions(message, reactions) {
+  let added = 0;
   for (const entry of reactions) {
     const id = reactionIdentifier(entry);
     try {
       await message.react(id);
+      added++;
       console.log(`[react] added ${id} msg=${message.id}`);
     } catch (err) {
       console.warn(`[react] failed ${id} msg=${message.id}: ${err.message}`);
     }
   }
+  return added;
 }
 
-async function handleMention(message, client) {
-  const { text, intentText } = mentionText(message, client);
-  const textLower = intentText.toLowerCase();
+// One line per mention, measured from the gateway handler to Discord's
+// acknowledgement. Reactions after a text send and memory writes don't add
+// to the user's wait. Never log the question, search terms or member IDs.
+function logTiming(timing) {
+  const { start, end = performance.now(), modelStart, modelEnd, sending, failures } = timing;
+  const prep = (modelStart ?? sending ?? end) - start;
+  const model = modelStart == null ? 0 : (modelEnd ?? end) - modelStart;
+  const post = modelEnd == null ? 0 : (sending ?? end) - modelEnd;
+  console.log(
+    `[chat-timing] route=${timing.route} media=${timing.media || "none"} outcome=${timing.outcome || "error"}` +
+    ` provider=${timing.provider || "none"} failures=${failures.length} recall=${+!!timing.recall} rewrite=${+!!timing.rewrote}` +
+    ` prepMs=${Math.round(prep)} modelMs=${Math.round(model)} postMs=${Math.round(post)}` +
+    ` sendMs=${Math.round(end - (sending ?? end))} totalMs=${Math.round(end - start)}`,
+  );
+}
 
-  if (textLower.includes("抽籤") || textLower.includes("運勢")) {
-    const tier = drawFortune();
-    await message.reply({
-      content: t("fortune.line", {
-        result: fortuneLabel(tier),
-        comment: pickRandom(fortuneComments(tier)),
-      }),
-      allowedMentions: { repliedUser: false },
-    });
-    return;
+async function handleMention(message, client, receivedAt = performance.now()) {
+  const timing = { start: receivedAt, route: "chat", failures: [] };
+  try {
+    await replyToMention(message, client, timing);
+  } finally {
+    logTiming(timing);
   }
+}
 
-  if (textLower === "道歉") {
-    await message.reply({
-      content: t("mention.apology"),
-      allowedMentions: { repliedUser: false },
-    });
-    return;
+async function replyToMention(message, client, timing) {
+  const { text, intentText } = mentionText(message, client);
+  const fixed = async (content, outcome) => {
+    timing.sending ??= performance.now();
+    await message.reply({ content, allowedMentions: { repliedUser: false, parse: [] } });
+    timing.end = performance.now();
+    timing.outcome = outcome;
+  };
+  const fortune = fortuneIntent(intentText);
+  if (fortune === "odds") {
+    timing.route = "odds";
+    const total = FORTUNE_RESULTS.reduce((n, item) => n + item.weight, 0);
+    const rows = FORTUNE_RESULTS.map(({ label, weight }) => `${fortuneLabel(label)} ${weight * 100 / total}%`);
+    return fixed([t("fortune.odds"), rows.join(" · ")].join("\n"), "fixed");
+  }
+  if (fortune === "draw") {
+    timing.route = "fortune";
+    const tier = drawFortune();
+    return fixed(t("fortune.line", {
+      result: fortuneLabel(tier),
+      comment: pickRandom(fortuneComments(tier)),
+    }), "fixed");
+  }
+  if (intentText === "道歉") {
+    timing.route = "apology";
+    return fixed(t("mention.apology"), "fixed");
   }
 
   const ranking = parseRepostRankingRequest(intentText);
   if (ranking) {
-    await message.reply({
-      content: await buildRepostRanking(message, ranking),
-      allowedMentions: { parse: [], repliedUser: false },
-    });
-    return;
+    timing.route = "repost";
+    return fixed(await buildRepostRanking(message, ranking), "fixed");
   }
 
-  const stickerCatalog = await buildStickerCatalog(message.guild);
-
-  // Skill routing: a request shaped like one of the tuned prompt packs (講故事,
-  // …) gets that pack folded into THIS call — no extra round trip. On any miss
-  // the skill resolves to null and she answers as usual.
   const skill = detectSkill(intentText);
-  const skillCtx = await buildSkillContext(skill, { message, text });
-  if (skillCtx) {
-    console.log(`[skill] hit id=${skill.id} user=${message.author.id}`);
-  }
-
+  const plain = !skill && text === intentText && !message.attachments?.size && !message.stickers?.size;
+  const light = plain && !message.reference?.messageId && smallTalk(intentText);
+  const reactionRequest = plain && /^(?:請)?只(?:要|用)?(?:幫我)?按.{0,16}(?:表情|反應|讚|👍)(?:就好|即可)?[。！!]*$/.test(intentText);
+  const allowReactionOnly = light === "ack" || reactionRequest;
+  timing.route = skill?.id || (light ? "light" : "chat");
   const reactions = [];
-  let commitReply;
-  const aiReply = await withTyping(message.channel, () => generateAIReply(message, text, {
-    stickerCatalog,
-    reactionSink: reactions,
-    intentText,
-    onReplyReady: commit => { commitReply = commit; },
-    videoQuestion: isVideoQuestion(intentText),
-    ...(skillCtx
-      ? {
-          personaSuffix: skillCtx.personaSuffix,
-          skillStatus: skillCtx.skillStatus,
-          minTokens: skillCtx.minTokens,
-          minReplyChars: skillCtx.minReplyChars,
-          extraUserContext: skillCtx.extraUserContext || "",
-          providerOptions: skillCtx.providerOptions || {},
-        }
-      : {}),
-  }));
-  if (aiReply) {
-    // A skill may normalise its own output format (the story pack forces the
-    // first line into a `## ` heading). Never let that throw away the reply.
-    let finalReply = aiReply;
-    if (skillCtx?.postProcess && !isQuotaReply(aiReply)) {
-      try {
-        finalReply = skillCtx.postProcess(aiReply) || aiReply;
-      } catch (err) {
-        console.warn(`[skill] postProcess failed id=${skill.id}: ${err.message}`);
-      }
-    }
-    console.log(`[ai] reply len=${finalReply.length} user=${message.author.id}`);
-    const delivered = await sendAIReply(message, finalReply, stickerCatalog);
-    if (delivered.text && commitReply) {
-      try {
-        commitReply(delivered.sent?.content ?? delivered.text, delivered.sent?.id);
-      } catch (err) {
-        console.warn(`[ai] post-send memory failed: ${err.message}`);
-      }
-    }
-    await applyReactions(message, reactions);
-    return;
-  }
-
-  // A reply that was nothing but [反應:…] comes back empty. Reaction-only isn't
-  // offered, so she still says something (the fallback below) — and keeps the
-  // reaction she chose.
-  if (reactions.length > 0) {
-    console.log(`[react] reaction-only reply, sending fallback text user=${message.author.id}`);
-  }
-
-  if (text === "") {
-    await message.reply({
-      content: pickRandom(t("mention.greeting")),
-      allowedMentions: { repliedUser: false },
+  let stickerCatalog, skillCtx, commitReply, formatting;
+  const aiReply = await withTyping(message.channel, async () => {
+    [stickerCatalog, skillCtx] = await Promise.all([
+      buildStickerCatalog(message.guild),
+      buildSkillContext(skill, { message, text }),
+    ]);
+    if (skillCtx) console.log(`[skill] hit id=${skill.id} user=${message.author.id}`);
+    return generateAIReply(message, text, {
+      stickerCatalog, reactionSink: reactions, allowReactionOnly, intentText, timing,
+      onReplyReady(commit, options) { commitReply = commit; formatting = options; },
+      videoQuestion: isVideoQuestion(intentText),
+      personaSuffix: skillCtx?.personaSuffix,
+      skillStatus: skillCtx?.skillStatus,
+      minTokens: skillCtx?.minTokens,
+      minReplyChars: skillCtx?.minReplyChars,
+      extraUserContext: skillCtx?.extraUserContext,
+      providerOptions: skillCtx?.providerOptions || { lightChat: Boolean(light) },
     });
+  });
+
+  const notice = formatting?.notice;
+  const fallback = line => fixed(notice ? line + "\n\n" + notice : line, "fallback");
+  if (allowReactionOnly && reactions.length && (!aiReply || reactionRequest)) {
+    timing.sending = performance.now();
+    if (!await applyReactions(message, reactions)) return fallback(t("mention.reactionMiss"));
+    // A one-time key notice still needs its own delivery. Neither that
+    // notice nor a reaction is a conversation turn.
+    if (notice) return fixed(notice, "reaction");
+    timing.outcome = "reaction";
+    return;
+  }
+  if (!aiReply) {
+    const blank = !text && !message.attachments?.size && !message.stickers?.size && !message.reference?.messageId;
+    await fallback(blank ? pickRandom(t("mention.greeting"))
+      : t(skill?.id === "help" ? "mention.helpRetry" : "mention.retry"));
     await applyReactions(message, reactions);
     return;
   }
 
-  await message.reply({
-    content: t("mention.calledMe"),
-    allowedMentions: { repliedUser: false },
-  });
+  let finalReply = aiReply;
+  if (skillCtx?.postProcess && !isQuotaReply(aiReply)) {
+    try {
+      finalReply = skillCtx.postProcess(aiReply) || aiReply;
+    } catch (err) {
+      console.warn(`[skill] postProcess failed id=${skill.id}: ${err.message}`);
+    }
+  }
+  timing.sending = performance.now();
+  const delivered = await sendAIReply(message, finalReply, stickerCatalog, formatting);
+  timing.end = performance.now();
+  timing.outcome = isQuotaReply(aiReply) ? "quota" : "sent";
+  console.log(`[ai] reply len=${delivered.text.length} user=${message.author.id}`);
+  if (delivered.text && commitReply) {
+    try {
+      commitReply(delivered.sent?.content ?? delivered.text, delivered.sent?.id);
+    } catch (err) {
+      console.warn(`[ai] post-send memory failed: ${err.message}`);
+    }
+  }
   await applyReactions(message, reactions);
 }
 

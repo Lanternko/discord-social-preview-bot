@@ -7,7 +7,7 @@ const USER_TRAIT_GATE_QUESTION = {
   type: "predicate",
   name: "has_user_trait",
   instructions:
-    "The input is chat history (mostly Traditional Chinese) between one Discord user and the bot 西寶, plus lines that user posted in the group. Does it reveal at least one lasting, non-sensitive thing about that user — a like or dislike, a habit or routine, a recurring interest, hobby or topic, a way of talking, or a fact about their life such as their job, school, or where they live — that would likely still be true next week? One-off moods, greetings, single requests to the bot, and links without comment do not count.",
+    "The input is chat history (mostly Traditional Chinese) between one Discord user and the bot 西寶, plus lines that user posted in the group. Does it reveal at least one lasting, non-sensitive thing about that user — a like or dislike, a habit or routine, a recurring interest, hobby or topic, a way of talking, a standing preference for how the bot replies, or a fact about their life such as their job, school, or where they live — that would likely still be true next week? One-off moods, greetings, single requests to the bot, and links without comment do not count.",
 };
 
 const GUILD_TRAIT_GATE_QUESTION = {
@@ -25,6 +25,7 @@ const EXTRACTION_PERSONA = `你是一個中立的行為紀錄助手。你的工�
 
 ## 規則
 - 只記錄**穩定偏好、性格傾向、說話語氣、常聊話題、興趣、互動偏好**（例如：常用特定口頭禪、對某話題持續有興趣、說話語氣特徵）
+- 互動偏好以本人反覆明說的期待或界線為準，例如偏好先講結論、不要拿他開玩笑。單次請求、配合笑了一次或旁人評語都不足以推定偏好
 - 用中性、可驗證的行為描述（例：「常用『欠扁』開玩笑」「多次聊到棒球」）；**不要**寫評價式或討好式形容（例：幽默、擅長、很有魅力），也不要貶低
 - 特徵主要須由【直接互動】支持；【旁聽片段】只能當輔助，或同一特徵出現在多則**不同編號**的旁聽時才可採用
 - **不記錄**：單次情緒、暫時狀態、敏感推測（政治傾向、健康、性取向、宗教、真實身份）
@@ -48,7 +49,7 @@ const CONSOLIDATION_PERSONA = `你是一個中立的人格資料整理助手。�
 ${FIELD_LIST_TEXT}
 - style：說話方式、口頭禪、語氣
 - topics：常聊的話題、興趣
-- interaction：怎麼跟人/西寶互動
+- interaction：怎麼跟人/西寶互動，優先保留本人有佐證的回覆偏好和明確界線。保留否定詞，分清他會逗人和他願意被逗
 - notes：相處時值得知道的具體習慣（選填）
 
 ## 條目來源與權重

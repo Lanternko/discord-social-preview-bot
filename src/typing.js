@@ -8,9 +8,11 @@ const TYPING_REFRESH_MS = 8000;
 async function withTyping(channel, fn, { refreshMs = TYPING_REFRESH_MS } = {}) {
   if (!channel || typeof channel.sendTyping !== "function") return fn();
   const ping = () => {
-    Promise.resolve()
-      .then(() => channel.sendTyping())
-      .catch(() => {});
+    try {
+      Promise.resolve(channel.sendTyping()).catch(() => {});
+    } catch {
+      // A partial channel can also throw synchronously.
+    }
   };
   ping();
   const timer = setInterval(ping, refreshMs);

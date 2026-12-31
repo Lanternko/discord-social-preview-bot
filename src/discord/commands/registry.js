@@ -1,6 +1,7 @@
 const { ChannelType } = require("discord.js");
 const { LANGUAGES, VALID_LANGUAGES } = require("../../reply-language");
 const { TASK_TYPES, VALID_TASK_TYPES } = require("../../scheduler");
+const { TIERS, TIER_UI_LABELS, TIER_REQUIRES_KEY } = require("../../tier-config");
 const { controls } = require("../../memory-commands");
 
 const SERVER_COUNT_COMMAND = {
@@ -22,11 +23,10 @@ const TIER_COMMAND = {
       description: "要切換的方案（不填則顯示目前設定）",
       type: 3, // STRING
       required: false,
-      choices: [
-        { name: "入門 — flash，1~4 句", value: "brief" },
-        { name: "標準 — pro，2~8 句（需 API 金鑰）", value: "standard" },
-        { name: "精細 — pro，3~15 句（需 API 金鑰）", value: "detailed" },
-      ],
+      choices: Object.entries(TIERS).map(([value, tier]) => ({
+        name: `${TIER_UI_LABELS[value]} — 最多 ${tier.sentenceMax} 句${TIER_REQUIRES_KEY[value] ? "（需 API 金鑰）" : ""}`,
+        value,
+      })),
     },
   ],
 };
@@ -189,7 +189,7 @@ const AI_KEY_COMMAND = {
     },
     {
       name: "set",
-      description: "設定 DeepSeek API 金鑰（解鎖進階模型 + 無限額度）",
+      description: "設定自費 DeepSeek API 金鑰，可用 /ai-tier 切換方案",
       type: 1, // SUB_COMMAND
       options: [
         {

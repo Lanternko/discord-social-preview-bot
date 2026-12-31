@@ -1660,6 +1660,23 @@ it("isValidTier rejects unknown", () => {
   assert.ok(!isValidTier(undefined));
 });
 
+console.log("提及的意圖");
+it("抽籤、問機率、評論和否定有不同處理", () => {
+  const { fortuneIntent, smallTalk } = require("../src/ai/chat/mentions");
+  for (const t of ["抽籤", "抽籤 麻煩你囉", "幫我抽運勢", "我今天的運勢如何？", "幫我抽籤！"]) assert.equal(fortuneIntent(t), "draw", t);
+  for (const t of ["我不想抽籤，跟我聊天就好", "不要幫我抽籤", "昨天抽籤很好笑", "講一個關於運勢的故事", "抽籤怎麼用？"]) assert.equal(fortuneIntent(t), null, t);
+  assert.equal(fortuneIntent("抽籤的機率怎麼算？"), "odds");
+  assert.equal(fortuneIntent("我想抽籤"), "draw");
+  assert.equal(fortuneIntent("抽籤抽到大吉的機率有多高？"), "odds");
+  assert.equal(fortuneIntent("我今天運勢很差，錄取的機率高嗎？"), null);
+  assert.equal(fortuneIntent("不要幫我抽籤，我想知道機率"), "odds");
+  assert.equal(fortuneIntent("講一個關於抽籤機率的故事"), null);
+  assert.equal(fortuneIntent("這次抽籤機率好低"), null);
+  assert.equal(smallTalk("哈哈哈！"), "ack");
+  assert.equal(smallTalk("早安！"), "greeting");
+  for (const t of ["早安？", "謝謝，還有一個問題", "哈哈，我好難過", "晚安故事"]) assert.equal(smallTalk(t), null, t);
+});
+
 console.log("tier-config");
 it("buildPersonaFromTemplate substitutes all placeholders", () => {
   const template =
@@ -5239,7 +5256,8 @@ console.log("extractReactions");
     assert.equal(out.text, "他的反應：超好笑");
     assert.equal(out.reactions.length, 0);
   });
-  it("prompt block forbids reaction-only replies", () => {
+  it("ordinary questions require text, short acknowledgements can end with a reaction", () => {
+    assert.match(buildReactionPromptBlock(true), /可以只按/);
     assert.match(buildReactionPromptBlock(), /一定還要回文字/);
   });
   it("s2t pass leaves the marker intact", () => {
