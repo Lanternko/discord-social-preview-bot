@@ -362,6 +362,9 @@ async function buildReplyContext(message, userText, {
   ];
   return {
     turns, persona, scope, recalling, personal, learningEntries, emojiMap, roster,
+    // Nearby boards can inform a follow-up even without a Discord reply.
+    // Track only boards that fit in the final prompt for consent and erasure.
+    rankingSourceIds: visible.flatMap(entry => entry.rankingSourceIds || []),
     userTurn: images.length ? userTurn + "\n（當時有附圖，歷史只保留文字。）" : userTurn,
     stats: `history_before=${history.length} scope=${scope.kind} recall_hits=${conversation.hits} memory_chars=${AI_MEMORY_CONTEXT_CHARS - remaining} group_ctx=${groupContextSize} target_ctx=${targetCtxSize} compare_ctx=${compareCtxSize} details=${detailCtxSize} reply_ctx=${replyBlock ? 1 : 0} provenance=${provenanceBlock ? 1 : 0} images=${images.length} video=${video ? 1 : 0} roster=${roster.length} profile=${profileBlock ? 1 : 0} extra_ctx=${material.length}`,
   };

@@ -1,9 +1,9 @@
 const { sanitizeName } = require("../../utils");
 
-function mentionName(message, id) {
+function mentionName(message, id, fallback = "群友") {
   const member = message.mentions?.members?.get?.(id);
   const user = message.mentions?.users?.get?.(id) || member?.user;
-  return sanitizeName(member?.displayName || user?.globalName || user?.displayName || user?.username || "群友")
+  return sanitizeName(member?.displayName || user?.globalName || user?.displayName || user?.username || fallback)
     .replaceAll("@", "＠") || "群友";
 }
 
