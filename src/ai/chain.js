@@ -2,6 +2,7 @@ const memoryPrefs = require("../memory-preferences");
 const { openReadSource } = require("../memory-access");
 const { AI_LONG_TERM_MEMORY_ENABLED, DEEPSEEK_PREMIUM_GUILD_IDS } = require("../config");
 const { trimDescription } = require("../utils");
+const { t } = require("../system-text");
 const { screenPersonaReply } = require("./meta-leak");
 const { enforceTraditional } = require("../traditional");
 const { getGuildLanguage } = require("../language-store");
@@ -35,8 +36,6 @@ const { runProviderChain } = require("./providers/runner");
 const { fetchReferencedMessage, readScene, buildReplyContext } = require("./chat/context-builder");
 
 const PERSONAL_CONTEXT_MEMORY_COUNT = 3;
-const GUILD_KEY_REJECTED_NOTICE =
-  "-# ⚠️ 這個伺服器設定的 DeepSeek 金鑰被拒絕了（無效或餘額不足），我先用入門方案回覆。管理員可以用 `/ai-key set` 換一把，或儲值後等我自動恢復（約 6 小時內）。";
 
 function getPersonalMemoryContextEntries(groupContextLines, count = PERSONAL_CONTEXT_MEMORY_COUNT) {
   if (!Array.isArray(groupContextLines) || count <= 0) return [];
@@ -76,10 +75,12 @@ async function generateAIReply(message, userText, options = {}) {
     // returned text). Only the mention path passes one — a recap has no
     // message to react to.
     reactionSink = null,
+    allowReactionOnly = false,
     // The caller read the text as a question; if the replied-to message holds a
     // video, 西寶 watches it first.
     videoQuestion = false,
     providerOptions = {},
+    timing,
   } = options;
   let personaSuffix = suffix;
   let minTokens = tokenFloor;
@@ -111,6 +112,7 @@ async function generateAIReply(message, userText, options = {}) {
     : null;
   let images = videoSource ? [] : await loadVisionImages(message, referenced);
 
+  if (timing) timing.media = videoSource ? "video" : images.length ? "image" : "none";
   let metered = buildGuildChain(
     message.guildId,
     tierConfig,
@@ -135,12 +137,14 @@ async function generateAIReply(message, userText, options = {}) {
   }
   const guildChain = metered.chain;
   if (guildChain.length === 0) return null;
-  const ordinaryChat = !personaOverride && !skillStatus && !suffix && !extraUserContext && !videoQuestion;
+  // videoQuestion is a cheap candidate check (even "？" matches). Only
+  // actual media should disqualify a text question from query rewriting.
+  const ordinaryChat = !personaOverride && !skillStatus && !suffix && !extraUserContext && !videoSource && !images.length;
   let rewrote = false;
   const { turns, persona, userTurn, scope, recalling, personal, learningEntries, emojiMap, roster, stats } =
     await buildReplyContext(message, userText, {
       sceneData, access, tierConfig, includeHistory, intentText, images, video, personaSuffix,
-      personaOverride, includeEmojiPrompt, stickerCatalog, reactionSink, extraUserContext, skillStatus,
+      personaOverride, includeEmojiPrompt, stickerCatalog, reactionSink, allowReactionOnly, extraUserContext, skillStatus,
       rewrite: ordinaryChat && rewriteRecallQuery && ((terms, signal) => {
         rewrote = true;
         return rewriteRecallQuery(terms, signal);
@@ -149,6 +153,11 @@ async function generateAIReply(message, userText, options = {}) {
 
   if (rewrote && !await access.stillReadable()) return null;
   if (!current()) return null;
+  if (timing) {
+    timing.recall = recalling;
+    timing.rewrote = rewrote;
+    timing.modelStart = performance.now();
+  }
   const result = await runProviderChain(
     guildChain,
     turns,
@@ -156,9 +165,14 @@ async function generateAIReply(message, userText, options = {}) {
     Math.max(tierConfig.maxTokens, minTokens),
     {
       screen: screenPersonaReply,
+      failures: timing?.failures,
       deadlineMs: providerOptions.deadlineMs,
     },
   );
+  if (timing) {
+    timing.modelEnd = performance.now();
+    timing.provider = result?.provider.label || "none";
+  }
   // Recheck private membership and shared recall before returning the reply.
   // Ordinary chat only needs the in-flight consent revision check.
   const recheck = access?.privateThread || (recalling && scope.kind !== "personal");
@@ -177,15 +191,14 @@ async function generateAIReply(message, userText, options = {}) {
       ],
       label: result.provider.label,
     });
-    const capped = trimDescription(
-      replyText,
-      Math.max(maxReplyChars || tierConfig.maxReplyChars, minReplyChars),
-    );
+    const maxChars = Math.max(maxReplyChars || tierConfig.maxReplyChars, minReplyChars);
+    let notice = "";
+    let commit = null;
     if (recordMemory) {
       let committed = false;
-      onReplyReady((sentText, messageId) => {
+      commit = (sentText, messageId) => {
         if (committed || !current() || !memoryPrefs.canUseMessage(message)) return;
-        const answer = sentText.replace(GUILD_KEY_REJECTED_NOTICE, "")
+        const answer = (notice ? sentText.replace(notice, "") : sentText)
           .replace(/<a?:(\w+):\d+>/g, ":$1:").trim();
         if (!answer || isQuotaReply(answer)) return;
         committed = true;
@@ -196,32 +209,35 @@ async function generateAIReply(message, userText, options = {}) {
         sourceIds.delete(message.author?.id);
         sourceIds.delete(message.client?.user?.id);
         recordExchange(message.channelId, message.guildId, tierConfig.memoryMaxTurns,
-          { content: userTurn, scope, userId: message.author?.id, displayName, sourceIds: [...sourceIds], createdTimestamp: message.createdTimestamp },
+          { content: userTurn, intentText, scope, userId: message.author?.id, displayName, sourceIds: [...sourceIds], createdTimestamp: message.createdTimestamp },
           { content: answer, messageId, userId: message.client?.user?.id, displayName: message.client?.user?.username || "西寶" },
         );
         if (AI_LONG_TERM_MEMORY_ENABLED) {
           learnFromReply(message, displayName, userText, answer, personal, learningEntries, [...sourceIds]);
         }
-      });
+      };
     }
     const isPremium = isGuildKeyUsable(message.guildId) || DEEPSEEK_PREMIUM_GUILD_IDS.includes(message.guildId);
     console.log(
       `[ai] used ${result.provider.label} tier=${tierConfig.tier} premium=${isPremium} len=${result.text.length} ${stats}`,
     );
 
-    // Told once, in the channel that hit it, right after the reply the demoted
-    // tier produced — not recorded into memory, it is ops, not conversation.
-    const reply = consumeGuildKeyNotice(message.guildId)
-      ? `${capped}\n\n${GUILD_KEY_REJECTED_NOTICE}`
-      : capped;
-    // Before resolveCustomEmojis, which strips Unicode emoji out of the marker.
-    let outText = reply;
+    // Parse control markers before any length cap. Mentions finish formatting
+    // after skill post-processing and sticker extraction. Voice keeps its
+    // own string budget and never consumes a pending guild notice.
+    let outText = replyText;
     if (reactionSink) {
-      const { text, reactions } = extractReactions(reply, emojiMap);
+      const { text, reactions } = extractReactions(outText, emojiMap);
       outText = text;
       reactionSink.push(...reactions);
     }
-    return resolveEmojis ? resolveCustomEmojis(outText, emojiMap) : outText;
+    if (resolveEmojis) outText = resolveCustomEmojis(outText, emojiMap);
+    if (typeof onReplyReady === "function") {
+      if (consumeGuildKeyNotice(message.guildId)) notice = t("mention.keyRejected");
+      onReplyReady(commit, { maxChars, notice });
+      return outText;
+    }
+    return trimDescription(outText, maxChars);
   }
 
   console.warn(

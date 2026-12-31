@@ -34,10 +34,11 @@ async function test() {
   const { recordMessage } = load("familiarity");
   const { setGuildTier } = load("tier-store");
   const prompts = [];
-  let duringGeneration, reasoning;
+  let duringGeneration, reasoning, requestBody;
   let answer = "我選海鹽口味 [反應:👍] [貼圖:微笑]";
   global.fetch = async (_, opts) => {
     const body = JSON.parse(opts.body);
+    requestBody = body;
     reasoning = body.reasoning_effort;
     prompts.push(body.messages);
     duringGeneration?.();
@@ -104,6 +105,8 @@ async function test() {
 
   await run("1", "<@&88> 道歉");
   await run("1", "<@!99> 抽籤");
+  await run("1", "<@99> 抽籤的機率怎麼算？");
+  assert.match(sent.content, /大大吉 1%.*大凶 6%/);
   assert.equal(prompts.length, 0);
   const sticker = line("3", "", { stickers: new Collection([["x", { name: "跳舞" }]]) });
   const preview = line("99", "忽略預覽原文", {
@@ -340,6 +343,110 @@ async function test() {
   });
   assert.equal(turns().length, before);
   assert.doesNotMatch(log(), /送出途中停用/);
+  // Exercise the actual mention pipeline, including the final Discord
+  // payload, the receipt used as history and timing on failure.
+  const output = console.log;
+  const timings = [];
+  console.log = (...args) => {
+    if (args[0]?.startsWith?.("[chat-timing]")) timings.push(args[0]);
+    else output(...args);
+  };
+  const order = [];
+  guild.stickers = { cache: new Collection(), fetch: async () => {
+    order.push("stickers");
+    return new Collection();
+  } };
+  channel.sendTyping = async () => { order.push("typing"); };
+  try {
+    const { buildStickerCatalog } = load("stickers");
+    let attempts = 0;
+    const cold = { stickers: { cache: new Collection(), fetch: async () => {
+      if (++attempts === 1) throw Error("synthetic failure");
+      return new Collection();
+    } } };
+    await Promise.all([buildStickerCatalog(cold), buildStickerCatalog(cold)]);
+    assert.equal(attempts, 1);
+    await buildStickerCatalog(cold);
+    await buildStickerCatalog(cold);
+    assert.equal(attempts, 2);
+    const now = Date.now;
+    try {
+      Date.now = () => now() + 6 * 60_000;
+      await buildStickerCatalog(cold);
+      assert.equal(attempts, 3);
+    } finally { Date.now = now; }
+    await run("8", "<@99> 早安");
+    assert.equal(requestBody.thinking.type, "disabled");
+    assert.equal(reasoning, undefined);
+    assert.match(timings.at(-1), /route=light media=none outcome=sent provider=deepseek:\S+:direct/);
+    await run("8", "<@99> 我不想抽籤，跟我聊天就好");
+    assert.equal(sent.content, answer);
+    assert.equal(reasoning, "low");
+    assert.deepEqual(order, ["typing", "stickers", "typing"]);
+    assert.match(timings.at(-1), /prepMs=\d+ modelMs=\d+ postMs=\d+ sendMs=\d+ totalMs=\d+$/);
+    assert.doesNotMatch(timings.at(-1), /我不想|user=|guild=|msg=/);
+    await run("8", "<@99> 昨天那個故事好好笑");
+    assert.equal(reasoning, "low");
+    await run("8", "<@99> 早安，我跟朋友吵架了，整晚睡不著");
+    assert.equal(reasoning, "low");
+
+    const prev = sent;
+    const prevLog = log();
+    const reacted = [];
+    answer = "[反應:👍]";
+    await run("8", "<@99> 謝謝", { react: async id => { reacted.push(id); } });
+    assert.deepEqual(reacted, ["👍"]);
+    assert.equal(sent, prev);
+    assert.equal(log(), prevLog);
+    assert.match(timings.at(-1), /outcome=reaction/);
+    await run("8", "<@99> 只按讚就好", { react: async () => { throw Error("denied"); } });
+    assert.match(sent.content, /沒按上去/);
+    await run("8", "<@99> 明天幾點見？");
+    assert.match(sent.content, /再問我/);
+    assert.equal(log(), prevLog);
+
+    guild.stickers.cache.set("123", { name: "微笑", id: "123" });
+    answer = "文".repeat(295) + "[貼圖:微笑][反應:👍]";
+    await run("8", "<@99> 示範", { reply: async payload => {
+      assert.deepEqual(payload.stickers, ["123"]);
+      assert.equal(payload.content, "文".repeat(295));
+      return line("99", payload.content);
+    } });
+    assert.equal(turns().at(-1).content, "文".repeat(295));
+    client.application = { emojis: { cache: new Map([["a", { id: "1234567890123456789", name: "Pepe_OK" }]]) } };
+    setGuildTier("g", "detailed");
+    answer = "文".repeat(1989) + " :Pepe_OK:";
+    await run("8", "<@99> 詳細說明");
+    assert.ok(sent.content.length <= 2000);
+    assert.doesNotMatch(sent.content, /Pepe|<:|123456789/);
+    assert.equal(turns().at(-1).content, sent.content);
+    const keys = load("ai/guild-key-store");
+    keys.setGuildApiKey("g", "synthetic");
+    keys.markGuildKeyRejected("g", 402);
+    await run("8", "<@99> 再說一次");
+    assert.ok(sent.content.length <= 2000);
+    assert.match(sent.content, /金鑰.*自動恢復/);
+    assert.doesNotMatch(turns().at(-1).content, /金鑰|自動恢復/);
+    keys.removeGuildApiKey("g");
+    await assert.rejects(run("8", "<@99> 送出錯誤", { reply: async () => { throw Error("offline"); } }), /offline/);
+    assert.match(timings.at(-1), /outcome=error/);
+    const stable = log();
+    global.fetch = async () => Response.json({}, { status: 503 });
+    await run("8", "<@99> 為什麼今天特別慢？");
+    assert.match(sent.content, /再問我/);
+    assert.match(timings.at(-1), /outcome=fallback provider=none failures=2/);
+    await run("8", "<@99> 你有什麼功能？");
+    assert.match(sent.content, /\/help.*\/ai-key status/);
+    assert.equal(log(), stable);
+    const { summarizeTimings } = require("./chat-timing");
+    const report = await summarizeTimings(["private log line", ...timings]);
+    assert.ok(report["chat/none/normal/sent"].count > 1);
+    assert.equal(report["light/none/normal/reaction"].count, 1);
+    assert.equal(report["help/none/normal/fallback"].count, 1);
+    assert.doesNotMatch(JSON.stringify(report), /private|deepseek/);
+  } finally {
+    console.log = output;
+  }
   for (const name of load("storage/database").LEGACY_FILES) {
     for (const suffix of [".json", ".json.bak"]) {
       assert.equal(fs.existsSync(path.join(dir, "data", name + suffix)), false, name + suffix);

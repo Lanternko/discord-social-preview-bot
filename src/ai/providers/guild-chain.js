@@ -93,7 +93,7 @@ function meteredOut(guildId, reason) {
   return { chain: [], rateLimited: true, limitReason: reason };
 }
 
-function chatEntries(guildId, model, deepSeekOptions, ownKey) {
+function chatEntries(guildId, model, deepSeekOptions, ownKey, directFirst) {
   const label = `deepseek:${model}${ownKey ? ":guild" : ""}`;
   const common = {
     ...(ownKey ? { apiKey: getGuildApiKey(guildId) } : {}),
@@ -102,7 +102,8 @@ function chatEntries(guildId, model, deepSeekOptions, ownKey) {
     reasoningEffort: DEEPSEEK_CHAT_REASONING_EFFORT,
     ...deepSeekOptions,
   };
-  return [false, true].map(direct => {
+  const order = directFirst ? [true, false] : [false, true];
+  return order.map(direct => {
     const options = direct ? {
       ...common, thinking: { type: "disabled" }, reasoningHeadroom: 0, reasoningEffort: undefined,
     } : common;
@@ -131,6 +132,15 @@ function buildTextGuildChain(
 ) {
   const only = AI_PROVIDER_FORCE;
   const deepSeekOptions = { timeoutMs: DEEPSEEK_CHAT_TIMEOUT_MS, ...providerOptions.deepSeek };
+  // Same providers, credentials and metering. Only reorder the two calls
+  // for the same key. Keep the reasoning layer as a fallback.
+  const short = providerOptions.lightChat;
+  const entriesFor = (model, ownKey) => chatEntries(guildId, model, deepSeekOptions, ownKey, short);
+  const fallback = short && /^gpt-(?:5\.6|6)-luna$/.test(OPENAI_MODEL)
+    ? FALLBACK_CHAIN.map(entry => entry.call === callOpenAI
+      ? { ...entry, call: withOptions(callOpenAI, { reasoningEffort: "none", reasoningHeadroom: 0 }) }
+      : entry)
+    : FALLBACK_CHAIN;
 
   const glm = providerOptions.glm?.reasoningEffort
     ? buildGlmPrimary(providerOptions.glm.reasoningEffort) : GLM_PRIMARY;
@@ -148,32 +158,32 @@ function buildTextGuildChain(
     return { chain: glm, rateLimited: false };
   }
   if (only && only !== "deepseek") {
-    return { chain: FALLBACK_CHAIN, rateLimited: false };
+    return { chain: fallback, rateLimited: false };
   }
 
   const demoted = ownerDeepSeekIsDemoted(now);
   const tierKey = tierConfig?.tier || "brief";
-  const needsPro = TIER_REQUIRES_KEY[tierKey];
+  const needsKey = TIER_REQUIRES_KEY[tierKey];
   // A rejected key counts as no key: the guild falls back to the free tier's
   // owner-key flash + daily limit (getTierConfig already demoted its budgets).
   const hasOwnKey = isGuildKeyUsable(guildId, now.getTime());
   const isWhitelisted = DEEPSEEK_PREMIUM_GUILD_IDS.includes(guildId);
 
-  if (needsPro) {
-    // standard/detailed → pro model, requires key or whitelist
+  if (needsKey) {
+    // standard/detailed → configured model, requires key or whitelist
     if (hasOwnKey) {
-      const entries = chatEntries(guildId, DEEPSEEK_MODEL, deepSeekOptions, true);
-      return { chain: [...entries, ...kimiSecondary, ...FALLBACK_CHAIN], rateLimited: false };
+      const entries = entriesFor(DEEPSEEK_MODEL, true);
+      return { chain: [...entries, ...kimiSecondary, ...fallback], rateLimited: false };
     }
     if (isWhitelisted && DEEPSEEK_API_KEY) {
       const limited = metered && meterOwnerPaidReply(guildId, true);
       if (limited) return meteredOut(guildId, limited);
-      const entries = chatEntries(guildId, DEEPSEEK_MODEL, deepSeekOptions, false);
+      const entries = entriesFor(DEEPSEEK_MODEL, false);
       // Whitelisted guilds are the ones the owner chose to pay for: they keep
       // DeepSeek first through peak. Demoting them handed 19 of 33 replies in
       // one guild to Luna (2026-09-27), which is why it felt dumber by day.
       return {
-        chain: [...glm, ...entries, ...kimiSecondary, ...FALLBACK_CHAIN],
+        chain: [...glm, ...entries, ...kimiSecondary, ...fallback],
         rateLimited: false,
       };
     }
@@ -185,8 +195,8 @@ function buildTextGuildChain(
   // brief calls too — before this, brief + own key ran on the OWNER's key with
   // the daily limit waived, so the key the guild set was never used at all.
   if (hasOwnKey) {
-    const entries = chatEntries(guildId, DEEPSEEK_MODEL_FREE, deepSeekOptions, true);
-    return { chain: [...entries, ...kimiSecondary, ...FALLBACK_CHAIN], rateLimited: false };
+    const entries = entriesFor(DEEPSEEK_MODEL_FREE, true);
+    return { chain: [...entries, ...kimiSecondary, ...fallback], rateLimited: false };
   }
   // Everything below is paid by the owner — DeepSeek and the fallback alike —
   // so the reply is metered before any layer is chosen, peak window or not.
@@ -194,15 +204,15 @@ function buildTextGuildChain(
   if (limited) return meteredOut(guildId, limited);
 
   if (!DEEPSEEK_API_KEY) {
-    return { chain: [...glm, ...kimiSecondary, ...FALLBACK_CHAIN], rateLimited: false };
+    return { chain: [...glm, ...kimiSecondary, ...fallback], rateLimited: false };
   }
 
   return {
     chain: [
       ...glm,
       ...placeOwnerDeepSeek(
-        chatEntries(guildId, DEEPSEEK_MODEL_FREE, deepSeekOptions, false),
-        [...kimiSecondary, ...FALLBACK_CHAIN],
+        entriesFor(DEEPSEEK_MODEL_FREE, false),
+        [...kimiSecondary, ...fallback],
         demoted && !isWhitelisted,
       ),
     ],

@@ -10,10 +10,11 @@ const {
 } = require("../../config");
 const { trimDescription, sanitizeName } = require("../../utils");
 const { findReplyProvenance, buildProvenanceBlock } = require("../../message-provenance");
-const { situationHint } = require("../persona/builder");
+const { situationHint, TONE_HISTORY_TURNS } = require("../persona/builder");
 const { buildUserTurn } = require("../persona");
 const { lookupConversation } = require("../memory");
-const { conversationScope } = require("../conversation-recall");
+const { conversationScope, inScope } = require("../conversation-recall");
+const { stripSender } = require("../memory/concepts");
 const { wantsRecall } = require("./intent");
 const { createLiveReader, fitLiveContext } = require("./live-context");
 const {
@@ -34,6 +35,8 @@ const {
   buildUserProfileBlock,
   listUserProfiles,
   profileTextOf,
+  isStableEvidence,
+  isItemStale,
   confirmedAliases,
 } = require("../../user-profile-store");
 const { detectGroupCompareIntent, selectCompareCandidates, buildGroupCompareBlock } = require("../group-compare");
@@ -98,10 +101,35 @@ async function readScene(message, intentText, access, tierConfig) {
   return { liveContextEntries, refInfo, referenced, imitationActive, sampleMessages };
 }
 
+// Only reuse pairs already selected for this channel and this prompt. A new
+// reply target or a scope change breaks the thread even inside the time limit.
+function toneHistory(pairs, message, scope, now) {
+  const referenceId = message.reference?.messageId;
+  if (referenceId && referenceId !== pairs.at(-1)?.[1].messageId) return [];
+  const recent = [];
+  for (const [question, answer] of pairs.slice(-TONE_HISTORY_TURNS).reverse()) {
+    if (!answer.messageId || question.userId !== message.author?.id ||
+        !inScope(question, scope, message.author?.id) ||
+        !(question.at <= now && now - question.at < 5 * 60_000)) break;
+    recent.unshift(question.intentText ?? stripSender(question.content));
+  }
+  return recent;
+}
+
+// A member joking with someone else does not establish consent to teasing.
+// Use the existing stability threshold on direct evidence from the speaker.
+function interactionPreferences(profile, now) {
+  const { interaction = [], notes = [] } = profile?.items || {};
+  return [...interaction, ...notes]
+    .filter(item => item?.text && !item.tentative && !isItemStale(item, now) &&
+      isStableEvidence(item.evidence?.filter(e => e.source === "direct")))
+    .map(item => item.text);
+}
+
 async function buildReplyContext(message, userText, {
   sceneData, access, tierConfig, includeHistory, intentText, images, video, personaSuffix,
   personaOverride, includeEmojiPrompt, stickerCatalog, reactionSink, extraUserContext, skillStatus,
-  rewrite,
+  rewrite, allowReactionOnly = false,
 }) {
   const includeContext = Boolean(access);
   const { liveContextEntries, refInfo, referenced, imitationActive, sampleMessages } = sceneData;
@@ -142,6 +170,7 @@ async function buildReplyContext(message, userText, {
   // there even while its response is also visible in Discord.
   remaining -= scene.block.length;
   const historyIds = new Set();
+  const historyPairs = [];
   const lookup = {
     guildId: message.guildId, channelId: message.channelId, userId: message.author?.id,
     scope, query: intentText,
@@ -149,7 +178,7 @@ async function buildReplyContext(message, userText, {
   };
   const recent = includeContext && includeHistory
     ? await lookupConversation({
-        ...lookup, liveChat: true, recall: false, historyIds,
+        ...lookup, liveChat: true, recall: false, historyIds, historyPairs,
         maxChars: Math.floor(remaining * (recalling ? 0.3 : 0.55)),
       })
     : { recent: [], chars: 0 };
@@ -179,7 +208,7 @@ async function buildReplyContext(message, userText, {
   );
   if (includeEmojiPrompt) persona += buildEmojiPromptBlock(emojiMap);
   if (stickerCatalog) persona += buildStickerPromptBlock(stickerCatalog);
-  if (reactionSink) persona += buildReactionPromptBlock();
+  if (reactionSink) persona += buildReactionPromptBlock(allowReactionOnly);
 
   // Familiarity roster lists who in this server has spoken how much. Tied to
   // identity (not topic), so it goes in for ALL tiers including brief — the
@@ -276,8 +305,9 @@ async function buildReplyContext(message, userText, {
   }
 
   targetBlock = take(targetBlock);
-  const profileBlock = AI_LONG_TERM_MEMORY_ENABLED && includeContext
-    ? take(buildUserProfileBlock(getUserProfile(message.guildId, message.author?.id, PROMPT_PROFILE))) : "";
+  const profile = AI_LONG_TERM_MEMORY_ENABLED && includeContext
+    ? getUserProfile(message.guildId, message.author?.id, PROMPT_PROFILE) : null;
+  const profileBlock = take(buildUserProfileBlock(profile));
   const familiarity = take(rosterBlock);
   const guildBlock = AI_LONG_TERM_MEMORY_ENABLED && includeContext
     ? take(buildGuildProfileBlock(getGuildProfile(message.guildId, PROMPT_PROFILE))) : "";
@@ -303,8 +333,16 @@ async function buildReplyContext(message, userText, {
   // Changing evidence belongs after the reusable conversation prefix. Keep
   // the quoted message and video closest to the question.
   const material = includeContext ? take(extraUserContext) : "";
+  let tone = "";
+  if (!personaOverride && AI_PERSONA === DEFAULT_AI_PERSONA && !personaSuffix && !imitationActive) {
+    const now = Date.now();
+    tone = situationHint(intentText, {
+      recent: recalling || images.length || video ? [] : toneHistory(historyPairs, message, scope, now),
+      preferences: profileBlock ? interactionPreferences(profile, now) : [],
+    });
+  }
   const context = [
-    !personaOverride && AI_PERSONA === DEFAULT_AI_PERSONA && situationHint(intentText),
+    tone,
     familiarity, guildBlock, profileBlock, material, skillStatus,
     groupBlock, compareBlock, targetBlock, detailBlock, conversation.block,
     provenanceBlock, replyBlock, video?.block,

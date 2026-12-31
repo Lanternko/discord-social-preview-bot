@@ -37,7 +37,13 @@ npm run test:video   # scripts/smoke-video.js
 
 ## 人格檢查
 
-`node scripts/eval-persona.js` 離線檢查固定模板大小、原創範例、語氣規則及 22 題情境覆蓋。token 以 UTF-8 位元組數除以 3 向上取整，僅供版本比較。選用 `--blind 新目錄` 才會對至少兩個已設定的模型送出合成題目並產生費用，每題隨機排列回答，分別寫入 `review.jsonl` 和 `key.jsonl`。先評回答，再用對照檔查模型和失格標記。
+[人格檢查](../scripts/eval-persona.js)預設離線驗證模板、語氣規則、32 題合成情境與計分邏輯。[多輪題目](../scripts/persona-review.js)含同一句「好啊」回不同人、換人接話、自嘲時求助、收尾與互動偏好。token 估算用 UTF-8 位元組數除以 3 向上取整。
+
+1. `node scripts/eval-persona.js --blind 新目錄` 會呼叫至少兩個已設定的模型並產生費用。每題打亂回答順序，評分者只看 `review.jsonl`，保管者另存 `key.jsonl`。題目的 `history` 每組依序是發言者、提問、西寶的回覆，`group` 第三欄是回覆的訊息編號（從 1 起算）。`expect` 只給評分者。
+2. 只改 `scores` 內的四個分數，按接話正確、情緒分寸、角色自然、格式長度逐項給 0（明顯錯誤）、1（部分符合）或 2（符合）。模型未回覆的欄位保留 `null`。回覆是模型原文，收尾可接受合適的反應標記。
+3. 填完再由保管者執行 `node scripts/eval-persona.js --score 已填分目錄`。報表分開列出平均分、未回覆數與規則提示的待複核數。未回覆不列入平均，漏評、重複題號或回覆錯位會阻止計分。
+
+[回覆耗時統計](../scripts/chat-timing.js)可讀入含 `[chat-timing]` 的記錄。欄位見[供應商說明](ai-providers.md)。
 
 ## scripts/smoke.js — pure functions
 

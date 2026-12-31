@@ -8,6 +8,8 @@
 
 [人格核心](../src/ai/persona/core.js) 和[多輪範例](../src/ai/persona/examples.js) 由 [builder](../src/ai/persona/builder.js) 組成 `DEFAULT_AI_PERSONA`。[設定](../src/config.js) 保留 `AI_PERSONA` 覆寫。預設模板使用 `{LANGUAGE}` 和 `{SENTENCE_MAX}`，自訂模板仍支援 `{SENTENCE_MIN}` 和舊分類欄位，自訂人格或語音不附加預設情境範例。
 
+一般閒聊可以一句收尾。提問先給答案，長說明分段，有步驟才列點。自嘲又難過時先回應困擾。語氣最多沿用同一發言者、同一範圍近五分鐘內的三輪已送出問答，只用在短追問。換話題、換人、改回覆別則訊息或明確收尾就停止。互動偏好限本人直接互動中有穩定佐證、未過期的內容，當下要求優先。這些條件只選擇固定提示，不另存情緒標籤。
+
 ## Voice output layer
 
 `VOICE_ENABLED=false` 時保留 `/voice` 並直接回覆升級休眠提示，不預熱模型，也不載入語音供應商。下列流程只在設定為 `true` 時執行。
@@ -20,16 +22,19 @@ When a user mentions the bot (`@西寶`), the bot checks the message text after 
 
 | Text | Response |
 |---|---|
-| contains `抽籤` or `運勢` | Weighted fortune draw (hardcoded, never routed to AI) |
-| `道歉` | `"對不起對不起…我知道我不好…///"` (hardcoded) |
+| 明確要 `抽籤` 或看 `運勢` | 依固定權重抽籤 |
+| 問抽籤機率 | 直接列出相同權重算出的百分比 |
+| `道歉` | 固定道歉台詞 |
 | `誰最會巡迴`、`誰重貼最多`、`海巡排行榜` | 直接查近 7 天的[巡迴榜](routing.md#巡迴榜)，不呼叫 AI |
-| *(blank or anything else)* | `generateAIReply` → if any AI provider succeeds, returns LLM response; otherwise falls back to random-greeting / `"你…你在叫我嗎？///"` |
+| 其他訊息 | 交由聊天或技能處理。模型都沒回應時請對方再問，問功能時另指向 `/help`。空白提及才用招呼語。 |
 
-**Why `includes` not strict equality for 抽籤/運勢**: users phrase the request many ways (`抽籤 麻煩你囉`, `幫我抽運勢`). Strict equality dropped those to the AI layer where the model would ad-lib its own fortune draw with made-up tier names/probabilities. `includes` ensures every "抽籤/運勢" request goes through the weighted hardcoded path. Side effect: idle mentions of the words also trigger — acceptable given 西寶's whole shtick.
+「不要幫我抽籤」「剛剛那個故事很好笑」保留一般聊天處理。技能判定見[技能說明](skills.md)。
 
 **Mention text MUST be `.normalize("NFC")` before comparison.** Discord can send CJK input in NFD form, causing substring match to silently fail (e.g. `抽籤` not matching).
 
 ## 貼圖（stickers）
+
+先移除反應標記、展開自訂表情、完成技能排版並解析貼圖，最後才[限制送出長度](../src/ai/chat/reply-format.js)。預留通知和 Markdown 結尾，優先在完整句或字詞附近截斷，整則訊息上限為 2,000 個 UTF-16 單位。空貼圖清單暫存五分鐘，並行查詢共用請求。Discord 快取有新貼圖就立即採用，查詢失敗下次可再試。
 
 西寶 can post a **sticker** — a standalone big image, as opposed to an inline `:emoji:`. She asks for one by writing `[貼圖:名字]` anywhere in her reply; [src/mention.js](../src/mention.js) `sendAIReply` pulls the token out and attaches the sticker to the same message.
 
@@ -53,8 +58,7 @@ Two sources, merged by [src/stickers.js](../src/stickers.js) into one name→ent
 
 - **Only the mention path offers it.** The prompt block appears only when the caller passes `reactionSink` (an array) to `generateAIReply`; recap / story / voice don't, so they never see the rule.
 - **Extraction runs inside the chain, BEFORE `resolveCustomEmojis`** — that pass strips Unicode emoji and would leave `[反應:]`. `enforceTraditional` protects the marker too.
-- **Reaction-only replies are not offered** (an @ answered with only an emoji reads as being ignored). The prompt demands text; if a reply is nothing but markers anyway, the chain returns `""` and mention.js sends its usual fallback line, then still reacts.
-- **Best-effort, after the reply.** Missing `AddReactions` / a deleted emoji only logs `[react] failed`. The daily recap subtracts her own reactions (`humanReactionCount`), so they never count as popularity. Grep `[react]`.
+- 只有簡短收尾或明確要求「只按讚就好」時可以單獨按表情，按失敗會補文字。一般回覆先送文字再按表情，反應失敗不影響文字。純反應不存為問答，每日回顧仍扣除西寶自己的反應。
 
 ## 西寶自己的 emoji 庫（application emoji）
 
@@ -99,14 +103,14 @@ Slash command — anyone can run `/ai-tier` (no arg) to view the current plan, m
 
 | Key | UI label | DeepSeek model | sentences cap | max chars | memoryMaxTurns | group context | key required |
 |---|---|---|---|---|---|---|---|
-| `brief` (default) | 入門 | `DEEPSEEK_MODEL_FREE` (`deepseek-flash`) | 1~4 | 300 | 8 | recent 8 messages | no, 20/day free quota |
-| `standard` | 標準 | `DEEPSEEK_MODEL` (`deepseek-flash`) | 2~8 | 1200 | 40 | recent 15 messages | yes, unless whitelisted |
-| `detailed` | 精細 | `DEEPSEEK_MODEL` (`deepseek-flash`) | 3~15 | 2000 | 60 | recent 15 messages | yes, unless whitelisted |
+| `brief` (default) | 入門 | `DEEPSEEK_MODEL_FREE` (`deepseek-flash`) | 4 | 300 | 8 | recent 8 messages | no, 20/day free quota |
+| `standard` | 標準 | `DEEPSEEK_MODEL` (`deepseek-flash`) | 8 | 1200 | 40 | recent 15 messages | yes, unless whitelisted |
+| `detailed` | 精細 | `DEEPSEEK_MODEL` (`deepseek-flash`) | 15 | 2000 | 60 | recent 15 messages | yes, unless whitelisted |
 
 - Storage: `data/tier-settings.json` (gitignored), `{ guildId: "brief"|"standard"|"detailed" }`.
 - Guild API keys: `data/guild-api-keys.json` (gitignored), set/remove via `/ai-key`.
 - Resolution: [src/tier-config.js](../src/tier-config.js) `getTierConfig(guildId)` — returns numbers + a persona with placeholders substituted.
-- Consumed by [src/ai/chain.js](../src/ai/chain.js) (chooses the DeepSeek model/key/rate limit, passes `persona` + `maxTokens` to providers, trims output to `maxReplyChars`, passes `memoryMaxTurns` to `recordAITurn`).
+- `/ai-tier`、`/ai-key status` 與說明技能共用 `tierStatusLines`，顯示目前生效的方案及 DeepSeek 文字模型設定。實際回覆供應商見 `[chat-timing]`。
 - **Permission gate is enforced inside the handler**, not via `defaultMemberPermissions` — that field is intentionally NOT set so the command shows up for non-admins too. Setting via `level` arg is rejected with an ephemeral message if the caller lacks `ManageGuild`.
 - **Group context** (`groupContextCount > 0`): [src/ai/group-context.js](../src/ai/group-context.js) fetches the last ten minutes of eligible messages, including confirmed chat replies from 西寶, via `channel.messages.fetch({ before: msg.id })`, formats them as `[displayName]: text (貼圖：name) (附件)`, and injects them as a user-role context turn for THAT call only — never recorded into conv memory. Sticker names are surfaced because they often carry the meme (e.g. 「起床重睡」 from a sticker name).
 - **Familiarity roster** (always on, all AI plans): [src/familiarity.js](../src/familiarity.js) tallies per-guild speaking count for every non-bot user via `messageCreate` in [src/index.js](../src/index.js). Top 20 talkers per guild get bucketed into familiarity buckets (摯友 500+ / 老朋友 100-499 / 熟人 20-99 / 認識 5-19 / 剛認識 1-4) and rendered into a `## 群友熟悉度` block after the conversation history when the memory budget allows. Each message increments one SQLite row in `familiarity`. Lets 西寶 know who's who in the server without us hand-curating any list — moves "personality toward frequent talkers" out of code and into emergent behaviour.

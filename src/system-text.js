@@ -191,6 +191,12 @@ const TEXT = {
     ja: ({ result, comment }) => `🎋 今日の運勢：**${result}**\n${comment}`,
     en: ({ result, comment }) => `🎋 Today's fortune: **${result}**\n${comment}`,
   },
+  "fortune.odds": {
+    "zh-TW": "每次都按這些機率獨立抽籤",
+    "zh-CN": "每次都按这些概率独立抽签",
+    ja: "毎回この確率で抽選するよ",
+    en: "Each draw uses these odds",
+  },
   "mention.apology": {
     "zh-TW": "對不起對不起…我知道我不好…///",
     "zh-CN": "对不起对不起…我知道我不好…///",
@@ -209,11 +215,29 @@ const TEXT = {
     ja: ["わっ…急にどうしたの…", "な、なにか用…？///", "ん…？呼んだ…？", "…いるよいるよ…どうしたの？"],
     en: ["Eek… why the sudden call…", "W-what is it…? ///", "Hm…? Did you call me…", "…I'm here, I'm here… what's up?"],
   },
-  "mention.calledMe": {
-    "zh-TW": "你…你在叫我嗎？///",
-    "zh-CN": "你…你在叫我吗？///",
-    ja: "え…わたしのこと呼んだ？///",
-    en: "Y-you're calling me? ///",
+  "mention.keyRejected": {
+    "zh-TW": "-# ⚠️ 這個伺服器的 DeepSeek 金鑰無效或餘額不足。管理員可用 `/ai-key set` 更換，儲值後約 6 小時可再試，成功就會自動恢復。",
+    "zh-CN": "-# ⚠️ 这个服务器的 DeepSeek 密钥无效或余额不足。管理员可用 `/ai-key set` 更换，充值后约 6 小时可再试，成功就会自动恢复。",
+    ja: "-# ⚠️ このサーバーの DeepSeek キーが無効か、残高不足です。管理者は `/ai-key set` で更新できます。約 6 時間後に再試行でき、成功すると自動で復旧します。",
+    en: "-# ⚠️ DeepSeek rejected this server’s key. Admins can replace it via `/ai-key set` or top up the balance. The key can be retried after about 6 hours.",
+  },
+  "mention.helpRetry": {
+    "zh-TW": "我剛才卡住了……你可以先用 `/help` 看指令，用 `/ai-key status` 查方案和額度。",
+    "zh-CN": "我刚才卡住了……你可以先用 `/help` 看指令，用 `/ai-key status` 查方案和额度。",
+    ja: "ちょっと固まっちゃった……コマンドは `/help`、プランと利用枠は `/ai-key status` で確認できるよ。",
+    en: "I got stuck… Try `/help` for commands or `/ai-key status` for the plan and quota.",
+  },
+  "mention.retry": {
+    "zh-TW": "等等……我剛才卡住了。可以再問我一次嗎？",
+    "zh-CN": "等等……我刚才卡住了。可以再问我一次吗？",
+    ja: "待って……ちょっと固まっちゃった。もう一度聞いてくれる？",
+    en: "Wait… I got stuck for a second. Could you ask me again?",
+  },
+  "mention.reactionMiss": {
+    "zh-TW": "我剛剛想按表情，結果沒按上去……",
+    "zh-CN": "我刚刚想按表情，结果没按上去……",
+    ja: "リアクションをつけようとしたんだけど、できなかった……",
+    en: "I tried to react, but it didn't go through…",
   },
 
   // ── AI quota ─────────────────────────────────────────────────────

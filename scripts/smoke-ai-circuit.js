@@ -1096,6 +1096,38 @@ async function main() {
   const PEAK = new Date("2026-09-10T07:00:00Z");   // 週四 15:00 台北 — 尖峰
   const OFF_PEAK = new Date("2026-09-10T13:00:00Z"); // 週四 21:00 台北 — 離峰
 
+  await itAsync("short greetings keep the same paid layers, quota and fallback at peak and off peak", async () => {
+    resetKeyCache();
+    resetRateLimiter();
+    resetCircuitState();
+    const original = global.fetch;
+    const bodies = [];
+    global.fetch = async (_, opts) => {
+      bodies.push(JSON.parse(opts.body));
+      return Response.json({ choices: [{ message: { content: "嗨" }, finish_reason: "stop" }] });
+    };
+    try {
+      for (const now of [OFF_PEAK, PEAK]) {
+        const normal = buildGuildChain("normal", briefTier, {}, now).chain.map(e => e.label);
+        const direct = normal.findIndex(label => label.endsWith(":direct"));
+        assert.ok(direct > 0);
+        [normal[direct - 1], normal[direct]] = [normal[direct], normal[direct - 1]];
+        const { chain } = buildGuildChain("greeting", briefTier, { lightChat: true }, now);
+        assert.deepEqual(chain.map(e => e.label), normal);
+        const luna = chain.find(e => e.label.startsWith("openai:"));
+        for (const layer of [chain[direct - 1], chain[direct], luna]) {
+          assert.ok((await layer.call([], "test", 180)).ok);
+        }
+        assert.equal(bodies.at(-3).thinking.type, "disabled");
+        assert.equal(bodies.at(-2).reasoning_effort, "low");
+        assert.equal(bodies.at(-1).reasoning_effort, "none");
+        assert.equal(bodies.at(-1).max_completion_tokens, 180);
+      }
+      assert.equal(getUsage("greeting").count, 2);
+      assert.equal(getUsage("normal").count, 2);
+    } finally { global.fetch = original; }
+  });
+
   it("off-peak keeps DeepSeek at the head of the chain", () => {
     resetKeyCache();
     resetRateLimiter();
@@ -1322,12 +1354,16 @@ async function main() {
     const tier = getTierConfig("dead-std");
     assert.equal(tier.tier, "brief");
     assert.equal(tier.demotedFrom, "standard");
+    const { tierStatusLines } = require("../src/tier-config");
+    assert.match(tierStatusLines("dead-std").join("\n"), /目前方案：入門（已選標準.*[\s\S]*金鑰無效[\s\S]*免費用量/);
+    assert.match(tierStatusLines("wl-guild").join("\n"), /白名單[\s\S]*全站共用/);
     const { chain } = buildGuildChain("dead-std", tier, {}, OFF_PEAK);
     assert.ok(!chain.some((e) => e.label.endsWith(":guild")), "dead guild key must not be in the chain");
     assert.ok(chain[0].label.startsWith("deepseek:"), `expected owner deepseek first, got ${chain[0].label}`);
     assert.equal(getUsage("dead-std").count, 1);
     clearGuildKeyRejection("dead-std");
     assert.equal(getTierConfig("dead-std").tier, "standard");
+    assert.match(tierStatusLines("dead-std").join("\n"), /目前方案：標準[\s\S]*金鑰持有人負擔/);
   });
   await itAsync("a 402 from the guild key marks it rejected; a later success clears it", async () => {
     resetKeyCache();

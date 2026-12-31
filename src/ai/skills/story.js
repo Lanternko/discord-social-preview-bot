@@ -28,28 +28,23 @@ const STORY_MIN_TOKENS = 900;
 const STORY_CHAT_DEEPSEEK_TIMEOUT_MS = 60000;
 const STORY_MIN_REPLY_CHARS = 1200;
 
-// Detection is deliberately LOOSE: the mechanical layer only decides whether
-// the pack is worth LOADING, and 西寶 herself decides whether to USE it. That
-// split exists because natural language has more ways to ask for a story than a
-// regex can enumerate — the first live test missed on 「講一個關於X的故事」
-// (2026-09-21) because the verb and 故事 were not neighbours. A tight matcher
-// fails silently and unrecoverably; a loose one costs ~2KB of system prompt on
-// messages that merely mention 故事, and the craft block's opt-out clause turns
-// the false positives back into ordinary chat replies.
-//
-// Consequence: there are NO negative patterns here. 「剛剛那個故事很好笑」 loads
-// the pack and she ignores it, which is exactly the intended behaviour.
-const STORY_KEYWORD_RE = /故事|\bstory\b|\bstories\b/i;
-
+// Only gather material from other rooms and enable high reasoning when
+// asked to tell a story. Allow a topic between the verb and the noun.
 function matchStory(text) {
   if (!text || typeof text !== "string") return false;
-  return STORY_KEYWORD_RE.test(text.normalize("NFC"));
+  const t = text.normalize("NFKC").trim();
+  if (!/故事|\bstor(?:y|ies)\b/i.test(t)) return false;
+  if (/^(?:床邊|睡前|晚安|小)?故事(?:來一個|時間)?[!~。]*$|^story(?: please)?[!.]*$/i.test(t)) return true;
+  return t.split(/[。!?；;\n]/).some(part => {
+    if (/(?:不要|不用|別再?|不想|不必|不准).{0,10}(?:講|說|寫|編|聽|故事)|\b(?:don't|do not|stop)\b/i.test(part)) return false;
+    if (/\b(?:tell|write|make up|continue|want|another)\b.*\bstor(?:y|ies)\b/i.test(part)) return true;
+    if (!part.includes("故事") || /故事的?(?:功能|排程|怎麼設定|是誰|怎麼用|真好|好好笑|很(?:有趣|好笑|好看|好聽))/.test(part)) return false;
+    return /(?:[講說寫編](?=\s*(?:一|個|則|段|點|篇|短|長|另|關於|有關|睡前|床邊|晚安|小|故事))|(?:幫我|請[你妳]?|可不可以|能不能)[講說寫編]|續寫|改成|想聽|想看|來[一個則篇點段]|給我[一個則篇段]).*故事/.test(part)
+      || /故事.{0,12}(?:給我聽|講一[次遍]|續寫|接著[講說寫]|來一[個則篇段])/.test(part);
+  });
 }
 
-// The pack loads on a bare mention of 故事, so the output is often an ordinary
-// chat reply. Forcing `## ` onto the first line of THAT would be worse than the
-// bug this normalisation fixes, so it only runs on something already shaped
-// like a story: a short title line, a blank line, then body.
+// The model can still veto an ambiguous request. Require a title and body.
 function looksLikeStory(text) {
   if (!text || typeof text !== "string") return false;
   const lines = text.split(/\r?\n/);

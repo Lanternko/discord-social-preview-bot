@@ -159,15 +159,31 @@ function mergeStickerSources(guildStickers, libraryEntries) {
 
 // GUILD_CREATE carries the sticker list, so the cache is normally warm; the
 // fetch is the cold-start / cache-swept fallback and is itself cached by djs.
+const stickerReads = new WeakMap();
+const EMPTY_STICKER_TTL_MS = 5 * 60_000;
+
 async function fetchGuildStickers(guild) {
-  if (!guild?.stickers) return [];
+  const manager = guild?.stickers;
+  if (!manager) return [];
+  if (manager.cache.size) return [...manager.cache.values()];
+  const state = stickerReads.get(manager);
+  if (state?.emptyUntil > Date.now()) return [];
+  if (state?.pending) return state.pending;
+  const pending = (async () => {
+    try {
+      const rows = [...(await manager.fetch()).values()];
+      if (!rows.length) stickerReads.set(manager, { emptyUntil: Date.now() + EMPTY_STICKER_TTL_MS });
+      return rows;
+    } catch (err) {
+      console.warn(`[sticker] guild sticker fetch failed: ${err.message}`);
+      return [];
+    }
+  })();
+  stickerReads.set(manager, { pending });
   try {
-    if (guild.stickers.cache.size > 0) return [...guild.stickers.cache.values()];
-    const fetched = await guild.stickers.fetch();
-    return [...fetched.values()];
-  } catch (err) {
-    console.warn(`[sticker] guild sticker fetch failed: ${err.message}`);
-    return [];
+    return await pending;
+  } finally {
+    if (stickerReads.get(manager)?.pending === pending) stickerReads.delete(manager);
   }
 }
 

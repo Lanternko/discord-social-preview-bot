@@ -6,7 +6,7 @@ CommonJS modules under `src/`. Entry point is [src/index.js](../src/index.js); e
 
 - 貼連結 → `extractPreviewLinks` → `buildPreviewPayloads` → `sendPreviews`。混貼防雷與翻譯先查[路由限制](routing.md#防雷與翻譯)。
 - Threads 圖卡 → [平台路由](../src/platforms/threads.js) 保留原預覽及結構化資料 → [防雷轉換](../src/spoiler-preview.js) → [外送](../src/discord-io.js) 檢查附件權限並呼叫[圖卡渲染器](../src/threads-card.js)。[翻譯按鈕](../src/translation-preview.js) 編輯原訊息時保留附件。
-- 提及西寶 → [解析提及](../src/ai/chat/mentions.js) → `generateAIReply` → `runProviderChain` → Discord 送出成功才寫入問答。[意圖](../src/ai/chat/intent.js)決定是否補查舊對話，[即時視窗](../src/ai/chat/live-context.js)核對訊息來源並裁切近期對話。按表情看[人格](persona.md#按表情reactions)，找人與回想看[記憶](memory.md)，回顧失敗看[供應商](ai-providers.md)。
+- 提及西寶 → [解析提及](../src/ai/chat/mentions.js) → `generateAIReply` → `runProviderChain` → [整理回覆](../src/ai/chat/reply-format.js) → Discord 送出成功才寫入問答。[意圖](../src/ai/chat/intent.js)決定是否補查舊對話，[即時視窗](../src/ai/chat/live-context.js)核對訊息來源並裁切近期對話。按表情看[人格](persona.md#按表情reactions)，找人與回想看[記憶](memory.md)，回顧失敗看[供應商](ai-providers.md)。
 - 排程由 scheduler 派發。回覆既有故事或回顧時，先查 message-provenance 的來源紀錄。
 - 使用者可見的變更同步更新 [help-changelog.md](../src/ai/skills/help-changelog.md)。一次性翻譯評測已[歸檔](archive/translation-evals/)，一般開發不需讀取 JSON，評測方法見[翻譯測試](translation-test.md)。
 
@@ -52,6 +52,6 @@ CommonJS modules under `src/`. Entry point is [src/index.js](../src/index.js); e
 
 All scoped — grep one to isolate a subsystem:
 
-`[preview]` · `[threads-meta]` · `[threads-gql]` · `[threads-card]` · `[ai]` · `[group-context]` · `[probe]` · `[permissions]` · `[mention]` · `[commands]` · `[delete]` · `[sticker]` · `[emoji]` · `[presence]` · `[repost]`
+`[preview]` · `[threads-meta]` · `[threads-gql]` · `[threads-card]` · `[ai]` · `[chat-timing]` · `[group-context]` · `[probe]` · `[permissions]` · `[mention]` · `[commands]` · `[delete]` · `[sticker]` · `[emoji]` · `[presence]` · `[repost]`
 
 [測試選擇與隔離要求](scripts.md)

@@ -220,6 +220,7 @@ function observeChatForAliases(message) {
 }
 
 async function onMessageCreate(message) {
+  const receivedAt = performance.now();
   // Tally per-guild speaking count for any human message, regardless of
   // ignore markers — nopreview/fxignore suppress the preview feature, not
   // the user's existence in the channel.
@@ -247,7 +248,7 @@ async function onMessageCreate(message) {
     inFlightReplies.add(mentionKey);
 
     try {
-      await handleMention(message, client);
+      await handleMention(message, client, receivedAt);
     } catch (err) {
       // Symmetric with interactionCreate above: a throw inside handleMention
       // (e.g. a Discord API reject on the reply) must not escape this async

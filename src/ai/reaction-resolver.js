@@ -9,9 +9,8 @@
 // Must run BEFORE resolveCustomEmojis: that pass strips every Unicode emoji
 // and would turn [反應:👍] into a dangling "[反應:]".
 //
-// Reaction-only replies (no text) are deliberately NOT offered yet: an @ that
-// gets nothing but an emoji reads as being ignored. The prompt asks for text
-// every time; the caller handles a reply that ends up empty anyway.
+// Only simple acknowledgements or explicit requests can end with a reaction
+// alone. The caller verifies delivery before omitting the text reply.
 //
 // Pure (no discord.js) so the parse logic is unit-testable.
 
@@ -97,14 +96,16 @@ function reactionIdentifier(entry) {
   return entry.kind === "unicode" ? entry.emoji : `${entry.animated ? "a:" : ""}${entry.name}:${entry.id}`;
 }
 
-function buildReactionPromptBlock() {
+function buildReactionPromptBlock(allowReactionOnly = false) {
   return [
     "",
     "",
     "## 按表情（反應）",
     "你可以在對方那則訊息上按表情，就像大家看到好笑的會按 😂 一樣：在回覆裡寫 `[反應:名字]`，系統會幫你按，這段字不會出現在訊息裡。",
     `名字可以是上面群組 emoji 表裡的名字（例如 \`[反應:名字]\` 不用加冒號），或這幾個系統表情：${UNICODE_REACTIONS.join(" ")}（只有按表情能用系統表情，句子裡照樣禁止）。`,
-    "規則：**一定還要回文字，不能只按表情不講話**；平常不是每則都要按，對方講到讓你有明顯情緒（好笑、感動、驚訝、被誇）時按 1 個就好，別一次按一排。",
+    allowReactionOnly
+      ? "這句可以只按一個適合的表情收尾。對方明確要求只按表情時，省略文字。"
+      : "一般問答一定還要回文字。好笑、感動、驚訝時偶爾按一個就好。",
     `對方明確叫你按（「按我一個 XX」「按三個」）就照做，按幾個照他說的，你說按了就真的要寫出標記；Discord 一則訊息最多 ${MAX_REACTIONS} 種，超過才講做不到，別自己編「群規只能按兩個」之類的理由。名字表裡沒有的別硬掰，掰了會直接消失。`,
   ].join("\n");
 }

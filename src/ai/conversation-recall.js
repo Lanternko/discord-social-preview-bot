@@ -37,7 +37,7 @@ function excerpt(text, offset, limit) {
 
 // Keep full pairs. Old questions are quoted as data in a user turn, never
 // replayed as instructions. Do not index sender tags or match by display name.
-function selectConversation({ pairs, query, scope, maxTurns, maxChars, recall, maxHits, guildId, ranked, historyIds, searchOnly = false, recallOnly = false }) {
+function selectConversation({ pairs, query, scope, maxTurns, maxChars, recall, maxHits, guildId, ranked, historyIds, historyPairs, searchOnly = false, recallOnly = false }) {
   const recent = [];
   const hits = [];
   const terms = recall ? searchTerms(query) : [];
@@ -68,6 +68,9 @@ function selectConversation({ pairs, query, scope, maxTurns, maxChars, recall, m
     const cost = user.content.length + reply.content.length;
     if (cost > left) continue;
     if (reply.messageId) historyIds?.add(reply.messageId);
+    // Keep the matching timestamps and scopes local. Only the two text turns
+    // below belong in the provider payload.
+    historyPairs?.unshift([user, reply]);
     recent.unshift({ role: "user", content: user.content }, { role: "assistant", content: reply.content });
     left -= cost;
   }

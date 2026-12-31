@@ -20,15 +20,11 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
-const { AI_FREE_DAILY_LIMIT, DEEPSEEK_PREMIUM_GUILD_IDS } = require("../../config");
-const { getGuildTier } = require("../../tier-store");
-const { TIER_UI_LABELS } = require("../../tier-config");
+const { tierStatusLines } = require("../../tier-config");
 const { getGuildLanguage } = require("../../language-store");
 const { isRepostPoliceOn } = require("../../repost-store");
 const { getGuildAiChatMode } = require("../../ai-chat-store");
 const { languageSpec } = require("../../reply-language");
-const { hasGuildApiKey, isGuildKeyUsable } = require("../guild-key-store");
-const { getUsage } = require("../rate-limiter");
 const { getGuildSchedules } = require("../../schedule-store");
 
 const KNOWLEDGE_PATH = path.join(__dirname, "help-knowledge.md");
@@ -86,7 +82,12 @@ const HELP_KEYWORD_RE = new RegExp(
 
 function matchHelp(text) {
   if (!text || typeof text !== "string") return false;
-  return HELP_KEYWORD_RE.test(text.normalize("NFC"));
+  // Common product chatter should not load the whole bot manual or
+  // prevent a recall query from using its normal search policy.
+  const t = text.normalize("NFC");
+  if (/(?:遊戲|手機|電腦|軟體|系統|應用程式|app)/i.test(t)
+      && !/西寶|機器人|[你妳]的|\/(?:ai-|memory|schedule)|\bbot\b/i.test(t)) return false;
+  return HELP_KEYWORD_RE.test(t);
 }
 
 // Read per call rather than cached at require time: the files are small, and
@@ -102,17 +103,6 @@ function readChangelog(limit = CHANGELOG_ENTRIES) {
     .filter((line) => line.startsWith("- "))
     .slice(0, limit)
     .join("\n");
-}
-
-function describeQuota(guildId) {
-  if (isGuildKeyUsable(guildId)) return "額度：無限制（這個伺服器設了自己的 DeepSeek 金鑰）";
-  if (hasGuildApiKey(guildId)) {
-    const used = getUsage(guildId)?.count ?? 0;
-    return `額度：這個伺服器的 DeepSeek 金鑰被拒絕了（無效或餘額不足），暫時當免費方案算，每天 ${AI_FREE_DAILY_LIMIT} 次，今天已經用了 ${used} 次；管理員用 /ai-key set 換金鑰就恢復`;
-  }
-  if (DEEPSEEK_PREMIUM_GUILD_IDS.includes(guildId)) return "額度：無限制（白名單）";
-  const used = getUsage(guildId)?.count ?? 0;
-  return `額度：免費，每天 ${AI_FREE_DAILY_LIMIT} 次，問這句之前今天已經用了 ${used} 次`;
 }
 
 function describeSchedules(guildId, taskTypes) {
@@ -133,13 +123,12 @@ function buildGuildStatusBlock(guild) {
   const { TASK_TYPES } = require("../../scheduler");
   return [
     `伺服器：${guild.name}`,
-    `AI 方案：${TIER_UI_LABELS[getGuildTier(guild.id)] || "入門"}`,
+    ...tierStatusLines(guild.id),
     `回覆語言：${languageSpec(getGuildLanguage(guild.id)).label}`,
     getGuildAiChatMode(guild.id) === "direct"
       ? "聊天觸發（/ai-chat）：關閉——只有直接 @西寶 才會回，回覆西寶的訊息、@everyone 不會"
       : "聊天觸發（/ai-chat）：開啟——直接 @西寶、回覆西寶的訊息、@everyone 都會叫出西寶",
     `海巡警察（/repost-police，抓重複貼文）：${isRepostPoliceOn(guild.id) ? "開啟" : "關閉"}`,
-    describeQuota(guild.id),
     describeSchedules(guild.id, TASK_TYPES),
   ].join("\n");
 }

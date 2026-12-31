@@ -1,6 +1,10 @@
-const { AI_PERSONA, DEEPSEEK_PREMIUM_GUILD_IDS } = require("./config");
+const {
+  AI_PERSONA, DEEPSEEK_PREMIUM_GUILD_IDS, DEEPSEEK_MODEL, DEEPSEEK_MODEL_FREE,
+  AI_FREE_DAILY_LIMIT, AI_OWNER_DAILY_LIMIT,
+} = require("./config");
 const { getGuildTier } = require("./tier-store");
-const { isGuildKeyUsable } = require("./ai/guild-key-store");
+const { isGuildKeyUsable, getGuildKeyRejection } = require("./ai/guild-key-store");
+const { getUsage } = require("./ai/rate-limiter");
 const { getGuildLanguage } = require("./language-store");
 const {
   DEFAULT_LANGUAGE,
@@ -55,12 +59,6 @@ const TIER_UI_LABELS = {
   detailed: "精細",
 };
 
-const TIER_DESCRIPTIONS = {
-  brief: "flash 模型，1~4 句快速回覆",
-  standard: "pro 模型，2~8 句一般聊天",
-  detailed: "pro 模型，3~15 句詳細回答 + 群組上下文",
-};
-
 const TIER_REQUIRES_KEY = {
   brief: false,
   standard: true,
@@ -109,6 +107,39 @@ function getEffectiveTier(guildId) {
   return isGuildKeyUsable(guildId) ? tierKey : "brief";
 }
 
+function getTierModel(tierKey) {
+  return TIER_REQUIRES_KEY[tierKey] ? DEEPSEEK_MODEL : DEEPSEEK_MODEL_FREE;
+}
+
+// Use the same view for slash commands and the live help prompt. The
+// configured text model is not a guarantee of which provider wins a retry.
+function tierStatusLines(guildId) {
+  const chosen = getGuildTier(guildId);
+  const tier = getEffectiveTier(guildId);
+  const saved = chosen === tier ? "" : `（已選${TIER_UI_LABELS[chosen]}，目前缺少可用金鑰）`;
+  const lines = [
+    `目前方案：${TIER_UI_LABELS[tier]}${saved}`,
+    `DeepSeek 文字模型設定：\`${getTierModel(tier)}\``,
+  ];
+  if (isGuildKeyUsable(guildId)) {
+    lines.push("使用本伺服器的 DeepSeek 金鑰，不受每日免費額度限制，費用由金鑰持有人負擔。");
+    return lines;
+  }
+  const rejection = getGuildKeyRejection(guildId);
+  if (rejection) {
+    const reason = rejection.status === 402 ? "餘額不足" : "金鑰無效";
+    lines.push(`⚠️ DeepSeek 拒絕了本伺服器的金鑰（${reason}）。管理員可用 \`/ai-key set\` 換新，原金鑰約 6 小時後可再試。`);
+  }
+  if (DEEPSEEK_PREMIUM_GUILD_IDS.includes(guildId)) {
+    lines.push("白名單使用維護者金鑰，免計伺服器每日額度。");
+  } else {
+    lines.push(`本伺服器今日免費用量：${getUsage(guildId)?.count ?? 0} / ${AI_FREE_DAILY_LIMIT}。`);
+  }
+  if (AI_OWNER_DAILY_LIMIT > 0) lines.push("另有全站共用的每日上限。");
+  lines.push("額度用完時暫停 AI 回覆，台北時間每天 0 點重置。");
+  return lines;
+}
+
 function getTierConfig(guildId) {
   const chosen = getGuildTier(guildId);
   const tierKey = getEffectiveTier(guildId);
@@ -124,7 +155,8 @@ function getTierConfig(guildId) {
 module.exports = {
   TIERS,
   TIER_UI_LABELS,
-  TIER_DESCRIPTIONS,
+  getTierModel,
+  tierStatusLines,
   TIER_REQUIRES_KEY,
   buildPersonaFromTemplate,
   getEffectiveTier,
