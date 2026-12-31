@@ -3,7 +3,7 @@ const path = require("node:path");
 const { statement, withTransaction } = require("./storage/database");
 const STORE_PATH = path.join(__dirname, "..", "data", "repost-police.json");
 const REPOST_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
-const MAX_SIGHTINGS_PER_POST = 5;
+const MAX_TICKET_CANDIDATES = 5;
 
 function isRepostPoliceOn(guildId) {
   return Boolean(guildId) && statement("SELECT enabled FROM repost_settings WHERE guild_id=?").get(guildId)?.enabled !== 0;
@@ -20,18 +20,38 @@ function setRepostPolice(guildId, on) {
 }
 
 function findSightings(guildId, key, { messageId, at }) {
-  return statement(`SELECT message_id AS m,channel_id AS c,user_id AS u,at AS t FROM repost_sightings
-    WHERE guild_id=? AND post_key=? AND message_id<>? AND at BETWEEN ? AND ? ORDER BY at,rowid`)
-    .all(guildId, key, messageId ?? "", at - REPOST_WINDOW_MS, at).map(row => ({ ...row }));
+  // Limit Discord lookups to the original and four latest alternatives.
+  // Dropping the middle rows at write time would undercount frequent reposts.
+  // Select by post key first so SQLite doesn't scan the guild's entire week.
+  return statement(`WITH matching AS MATERIALIZED (
+    SELECT rowid AS seq, message_id AS m, channel_id AS c, user_id AS u, at AS t
+    FROM repost_sightings WHERE guild_id=? AND post_key=? AND message_id<>?
+  ), earlier AS (
+    SELECT *, ROW_NUMBER() OVER (ORDER BY t,seq) AS position, COUNT(*) OVER () AS total
+    FROM matching WHERE t BETWEEN ? AND ?
+  )
+  SELECT m,c,u,t FROM earlier WHERE position=1 OR position>total-? ORDER BY position`)
+    .all(guildId, key, messageId ?? "", at - REPOST_WINDOW_MS, at, MAX_TICKET_CANDIDATES - 1)
+    .map(row => ({ ...row }));
 }
 
-// Preserve the original post and the four most recent alternatives.
-function cap(guildId, key) {
-  const rows = statement(`SELECT rowid FROM repost_sightings WHERE guild_id=? AND post_key=?
-    ORDER BY at,rowid`).all(guildId, key);
-  for (let i = 1; i <= rows.length - MAX_SIGHTINGS_PER_POST; i++) {
-    statement("DELETE FROM repost_sightings WHERE rowid=?").run(rows[i].rowid);
-  }
+// Filter before identifying originals: a hidden post must not turn a visible
+// first share into a repost. As with tickets, count a multi-link message once.
+function getRepostRanking(guildId, channelIds, now = Date.now()) {
+  return statement(`WITH visible AS (
+    SELECT s.user_id, s.message_id,
+      ROW_NUMBER() OVER (PARTITION BY s.post_key ORDER BY s.at, s.rowid) AS position
+    FROM repost_sightings s LEFT JOIN memory_preferences p USING(guild_id,user_id)
+    WHERE s.guild_id=? AND s.at BETWEEN ? AND ?
+      AND s.channel_id IN (SELECT value FROM json_each(?))
+      AND (p.since IS NULL OR p.since BETWEEN 1 AND s.at)
+  ), totals AS (
+    SELECT user_id AS userId, COUNT(DISTINCT message_id) AS n
+    FROM visible WHERE position>1 GROUP BY user_id
+  )
+  SELECT userId, n, RANK() OVER (ORDER BY n DESC) AS rank
+  FROM totals ORDER BY n DESC, userId LIMIT 5`)
+    .all(guildId, now - REPOST_WINDOW_MS, now, JSON.stringify(channelIds));
 }
 
 function recordSightings(guildId, keys, { messageId, channelId, userId, at }) {
@@ -42,7 +62,6 @@ function recordSightings(guildId, keys, { messageId, channelId, userId, at }) {
     for (const key of keys) {
       statement("INSERT INTO repost_sightings VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING")
         .run(guildId, key, messageId, channelId, userId, at);
-      cap(guildId, key);
     }
   });
 }
@@ -63,7 +82,6 @@ function mergeThreadsShare(guildId, from, to) {
     }
     statement("DELETE FROM repost_sightings WHERE guild_id=? AND post_key=? AND at<?")
       .run(guildId, to, Date.now() - REPOST_WINDOW_MS);
-    cap(guildId, to);
     return true;
   });
 }
@@ -91,7 +109,7 @@ function listGuildIds() {
 function resetCacheForTests() {}
 
 module.exports = {
-  STORE_PATH, REPOST_WINDOW_MS, MAX_SIGHTINGS_PER_POST, isRepostPoliceOn, setRepostPolice,
-  findSightings, recordSightings, pendingThreadsShares, mergeThreadsShare, forgetMessage,
+  STORE_PATH, REPOST_WINDOW_MS, MAX_TICKET_CANDIDATES, isRepostPoliceOn, setRepostPolice,
+  findSightings, getRepostRanking, recordSightings, pendingThreadsShares, mergeThreadsShare, forgetMessage,
   deleteUserSightings, pruneExpiredSightings, deleteGuildReposts, listGuildIds, resetCacheForTests,
 };

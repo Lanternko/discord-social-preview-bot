@@ -22,6 +22,7 @@ When a user mentions the bot (`@西寶`), the bot checks the message text after 
 |---|---|
 | contains `抽籤` or `運勢` | Weighted fortune draw (hardcoded, never routed to AI) |
 | `道歉` | `"對不起對不起…我知道我不好…///"` (hardcoded) |
+| `誰最會巡迴`、`誰重貼最多`、`海巡排行榜` | 直接查近 7 天的[巡迴榜](routing.md#巡迴榜)，不呼叫 AI |
 | *(blank or anything else)* | `generateAIReply` → if any AI provider succeeds, returns LLM response; otherwise falls back to random-greeting / `"你…你在叫我嗎？///"` |
 
 **Why `includes` not strict equality for 抽籤/運勢**: users phrase the request many ways (`抽籤 麻煩你囉`, `幫我抽運勢`). Strict equality dropped those to the AI layer where the model would ad-lib its own fortune draw with made-up tier names/probabilities. `includes` ensures every "抽籤/運勢" request goes through the weighted hardcoded path. Side effect: idle mentions of the words also trigger — acceptable given 西寶's whole shtick.

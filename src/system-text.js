@@ -63,6 +63,36 @@ const TEXT = {
     ja: ({ name, when, link }) => `🚨 巡回警察だよ！この投稿は @${name} が ${when} に貼ってたよ → ${link}`,
     en: ({ name, when, link }) => `🚨 Repost police! @${name} already posted this ${when} → ${link}`,
   },
+  "repost.ranking": {
+    "zh-TW": ({ lines }) => `**近 7 天巡迴榜｜重貼次數**\n${lines}\n-# 只算本頻道和公開頻道的海巡紀錄。自己重貼也算，一則訊息只算一次。`,
+    "zh-CN": ({ lines }) => `**近 7 天巡回榜｜重复发帖次数**\n${lines}\n-# 只算本频道和公开频道的海巡记录。自己重发也算，一条消息只算一次。`,
+    ja: ({ lines }) => `**過去7日間の再投稿ランキング**\n${lines}\n-# このチャンネルと公開チャンネルの記録が対象。自分の再投稿も含め、1メッセージにつき1回。`,
+    en: ({ lines }) => `**Reposts in the last 7 days**\n${lines}\n-# Records from this channel and public channels only. Self-reposts count. One per message.`,
+  },
+  "repost.count": {
+    "zh-TW": ({ n }) => `${n} 次`,
+    "zh-CN": ({ n }) => `${n} 次`,
+    ja: ({ n }) => `${n}回`,
+    en: ({ n }) => `${n} repost${n === 1 ? "" : "s"}`,
+  },
+  "repost.empty": {
+    "zh-TW": "近 7 天在這裡和公開頻道都沒有查到重貼紀錄。",
+    "zh-CN": "近 7 天在这里和公开频道都没有查到重复发帖记录。",
+    ja: "過去7日間、このチャンネルと公開チャンネルに再投稿の記録はないよ。",
+    en: "I found no reposts here or in public channels in the last 7 days.",
+  },
+  "repost.disabled": {
+    "zh-TW": "這裡的海巡警察已關閉，沒有紀錄可以排名。",
+    "zh-CN": "这里的海巡警察已关闭，没有记录可以排名。",
+    ja: "このサーバーでは巡回警察がオフだから、ランキング用の記録がないよ。",
+    en: "Repost police is off on this server, so there are no records to rank.",
+  },
+  "repost.unavailable": {
+    "zh-TW": "我現在查不到這裡的海巡紀錄，沒辦法排名。",
+    "zh-CN": "我现在查不到这里的海巡记录，没办法排名。",
+    ja: "今はここの再投稿の記録を確認できないから、ランキングを出せないよ。",
+    en: "I can’t check the repost records here right now.",
+  },
 
   // ── Instagram ────────────────────────────────────────────────────
   "instagram.post": {
