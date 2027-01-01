@@ -1671,6 +1671,9 @@ async function main() {
     };
     const found = collectVisionImages(ask, post);
     assert.deepEqual(found.map(i => i.url), [first, second]);
+    assert.deepEqual(collectVisionImages(ask, {
+      ...post, components: [{ type: ComponentType.Container, components: post.components }],
+    }), found, "the framed card reads like the older flat one");
     const content = attachImagesToTurns([{ role: "user", content: "圖裡有什麼" }], found)[0].content;
     assert.match(content[0].text, /相簿第 1、8 張原圖/);
     assert.equal(collectVisionImages({ ...ask, ...fakeMessage([imageAttachment()]) }, post)[0].url, imageAttachment().url);

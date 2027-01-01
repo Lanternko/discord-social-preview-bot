@@ -1,6 +1,7 @@
 const { ComponentType } = require("discord.js");
 const { canonicalizeThreadsPostUrl } = require("../threads-url");
 const { readCapped } = require("../video");
+const { publicComponents } = require("../utils");
 const {
   VISION_ENABLED,
   VISION_MAX_IMAGES,
@@ -90,11 +91,12 @@ function collectFromEmbeds(message) {
 }
 
 // Public Threads cards have an inline permalink, a rendered text card and
-// a separate album. The first gallery's attachment may already have been
-// rewritten to a signed CDN URL by Discord. Identify it by position, not URL.
+// a separate album, in one container (older messages have them at top level).
+// The first gallery's attachment may already have been rewritten to a signed
+// CDN URL by Discord. Identify it by position, not URL.
 function threadsGallery(message, botId) {
   if (!botId || message?.author?.id !== botId || message.webhookId) return null;
-  const [link, card, album] = message.components || [];
+  const [link, card, album] = publicComponents(message.components);
   if (link?.type !== ComponentType.TextDisplay ||
       !canonicalizeThreadsPostUrl(link.content?.match(/^<([^>]+)>/)?.[1]) ||
       card?.type !== ComponentType.MediaGallery || album?.type !== ComponentType.MediaGallery) return null;

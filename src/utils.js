@@ -1,3 +1,5 @@
+const { ComponentType } = require("discord.js");
+
 function trimDescription(text, limit) {
   if (!text || text.length <= limit) {
     return text;
@@ -45,4 +47,12 @@ function humanReactionCount(reaction) {
   return Math.max(0, count - (reaction?.me ? 1 : 0));
 }
 
-module.exports = { escapeDiscordText, trimDescription, pickRandom, sanitizeName, humanReactionCount };
+// A public Components V2 card may wrap its parts in one container. Spoiler
+// containers stay closed: callers must never treat their content as public.
+function publicComponents(components) {
+  const [only, ...others] = components || [];
+  return only?.type === ComponentType.Container && !only.spoiler && !others.length
+    ? only.components : components || [];
+}
+
+module.exports = { publicComponents, escapeDiscordText, trimDescription, pickRandom, sanitizeName, humanReactionCount };

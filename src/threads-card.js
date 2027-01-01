@@ -152,19 +152,26 @@ const verifiedIcon = `<svg class="verified" viewBox="0 0 24 24">
   <path stroke="white" fill="none" stroke-width="2.3" d="m6.7 12 3.5 3.5 7-7"/>
 </svg>`;
 
-function postHtml(post, assets, nowSec, quoted = false) {
+// The same counts as Discord text, for cards whose photos sit below the PNG.
+function statsLine(post) {
+  const counts = [["❤️", post.likeCount], ["💬", post.replyCount], ["🔁", post.repostCount], ["📤", post.shareCount]];
+  return counts.map(([icon, count]) => [icon, formatCount(count)]).filter(([, count]) => count)
+    .map(pair => pair.join(" ")).join("\u3000");
+}
+
+function postHtml(post, assets, nowSec, { quoted = false, stats = true } = {}) {
   const avatar = assets.get(post.avatarUrl);
   const initial = Array.from(post.author || "")[0] || "";
   const face = `<div class="avatar">${avatar ? `<img src="${avatar}">` : escapeText(initial)}</div>`;
-  const quote = !quoted && post.quotedPost ? postHtml(post.quotedPost, assets, nowSec, true) : "";
+  const quote = !quoted && post.quotedPost ? postHtml(post.quotedPost, assets, nowSec, { quoted: true }) : "";
   const body = `<header>${quoted ? face : ""}<strong>${escapeText(post.author)}</strong>
     ${post.verified === true ? verifiedIcon : ""}<time>${formatTime(post.takenAt, nowSec)}</time></header>
     ${post.text ? `<div class="text" dir="auto">${escapeText(post.text)}</div>` : ""}
-    ${quote}${interactions(post)}`;
+    ${quote}${stats ? interactions(post) : ""}`;
   return quoted ? `<aside>${body}</aside>` : `<div class="rail">${face}</div><section>${body}</section>`;
 }
 
-function documentHtml(rows, assets, nowSec, layout) {
+function documentHtml(rows, assets, nowSec, layout, { framed, hideStats }) {
   const { width, font, padding, avatar, gap } = layout;
   return `<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
@@ -174,6 +181,10 @@ function documentHtml(rows, assets, nowSec, layout) {
         font:${font}px/1.48 system-ui,"Noto Sans CJK TC","Noto Sans CJK SC","Noto Sans CJK JP","Noto Color Emoji",sans-serif }
       main { background:#101010; border:1px solid #262626; border-radius:16px;
         padding:14px ${padding}px 17px }
+      /* Inside a Discord container: match its dark-theme background and drop
+         our own frame, so the PNG does not read as a second box. */
+      main.framed { background:#242429; border:0; border-radius:0; padding:6px 4px 4px }
+      .framed aside { background:transparent; border-color:#3f3f46 }
       article, .skip { display:grid; grid-template-columns:${avatar}px minmax(0,1fr); gap:${gap}px }
       article:not(:last-child) { padding-bottom:19px }
       .rail { position:relative }
@@ -200,8 +211,8 @@ function documentHtml(rows, assets, nowSec, layout) {
       .stats span { display:flex; align-items:center; gap:5px }
       .stats svg { width:21px; height:21px }
       .compact article:not(:last-child) .text, .compact aside .text { -webkit-line-clamp:3 }
-    </style></head><body><main>${rows.map(({ post, optional, skipped, missingRoot }) =>
-      `<article class="${optional ? "parent" : missingRoot ? "missing-root" : ""}" data-skipped="${skipped === null ? "unknown" : skipped || 0}">${postHtml(post, assets, nowSec)}</article>`,
+    </style></head><body><main class="${framed ? "framed" : ""}">${rows.map(({ post, optional, skipped, missingRoot }) =>
+      `<article class="${optional ? "parent" : missingRoot ? "missing-root" : ""}" data-skipped="${skipped === null ? "unknown" : skipped || 0}">${postHtml(post, assets, nowSec, { stats: !hideStats || post !== rows.at(-1).post })}</article>`,
     ).join("")}</main></body></html>`;
 }
 
@@ -273,21 +284,21 @@ function releaseSlot() {
   active--;
 }
 
-async function renderPng(metadata, { preset, nowSec, signal }) {
+async function renderPng(metadata, { preset, nowSec, signal, framed, hideStats }) {
   const layout = layouts[preset];
   const rows = selectPosts(metadata);
   const assets = await loadAvatars(rows, signal);
   return withBrowserContext({
     viewport: { width: layout.width, height: 800 }, deviceScaleFactor: layout.scale,
     serviceWorkers: "block", offline: true, javaScriptEnabled: false,
-  }, context => captureCard(context, documentHtml(rows, assets, nowSec, layout), layout.width), { signal });
+  }, context => captureCard(context, documentHtml(rows, assets, nowSec, layout, { framed, hideStats }), layout.width), { signal });
 }
 
 // Queue time, avatar downloads, browser startup, decode and capture share one
 // budget. Even if a renderer ignores cancellation, its late PNG is discarded.
 async function renderThreadsCard(metadata, {
   preset = "mobile400", nowSec = Math.floor(Date.now() / 1000),
-  render = renderPng, timeoutMs = CARD_TIMEOUT_MS,
+  render = renderPng, timeoutMs = CARD_TIMEOUT_MS, framed = false, hideStats = false,
 } = {}) {
   const deadline = performance.now() + timeoutMs;
   const controller = new AbortController();
@@ -300,7 +311,7 @@ async function renderThreadsCard(metadata, {
     const aborted = new Promise(resolve => {
       signal.addEventListener("abort", () => resolve(null), { once: true });
     });
-    const png = await Promise.race([render(metadata, { preset, nowSec, signal, deadline }), aborted]);
+    const png = await Promise.race([render(metadata, { preset, nowSec, signal, deadline, framed, hideStats }), aborted]);
     return performance.now() < deadline && Buffer.isBuffer(png) && png.length ? png : null;
   } catch (error) {
     if (!signal.aborted) console.warn(`[threads-card] render failed: ${error?.name || "unknown"}`);
@@ -313,5 +324,5 @@ async function renderThreadsCard(metadata, {
 }
 
 module.exports = {
-  renderThreadsCard, closeThreadsCardBrowser, formatCount, formatTime, selectPosts, downloadImage, loadAvatars,
+  renderThreadsCard, closeThreadsCardBrowser, formatCount, formatTime, statsLine, selectPosts, downloadImage, loadAvatars,
 };

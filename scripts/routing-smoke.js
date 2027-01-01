@@ -469,7 +469,7 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
     for (const count of [0, 1, 2, 12]) {
       const images = Array.from({ length: count }, (_, i) => `https://fbcdn.net/${i}.jpg`);
       _mockThreadsMetadata = {
-        ...apiText, image: images[0], images, imageCount: count,
+        ...apiText, image: images[0], images, imageCount: count, likeCount: 2357, replyCount: 44, repostCount: 0,
         twitterCard: count ? "summary_large_image" : "summary",
       };
       const payload = await buildThreadsPayload(THREADS_URL);
@@ -477,7 +477,12 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
       assert.deepEqual(payload.threadsCard.metadata.images, images);
       assert.ok(payload.embeds[0].data.description.includes("original context"));
       let renders = 0;
-      const options = { renderThreadsCard: async meta => { renders++; assert.equal(meta.text, apiText.postText); return png; } };
+      const options = { renderThreadsCard: async (meta, { framed, hideStats }) => {
+        renders++;
+        assert.equal(meta.text, apiText.postText);
+        assert.deepEqual([framed, hideStats], [count > 0, count > 0]);
+        return png;
+      } };
       const body = await resolveOutgoing(payload, message, options);
       if (!count) {
         assert.equal(body.flags, MessageFlags.SuppressEmbeds);
@@ -489,7 +494,12 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
         assert.equal(wire.body.content, undefined);
         assert.equal(wire.body.embeds, undefined);
         assert.deepEqual(wire.files.map(file => file.name), ["threads.png"]);
-        const [link, card, album, hint] = wire.body.components;
+        assert.equal(wire.body.components.length, 1);
+        const [container] = wire.body.components;
+        assert.equal(container.type, ComponentType.Container);
+        assert.ok(!container.spoiler);
+        assert.equal(container.accent_color, undefined, "an accent color brings back the side bar");
+        const [link, card, album, ...rest] = container.components;
         assert.equal(link.type, ComponentType.TextDisplay);
         assert.equal(link.content, `<${THREADS_URL}>`);
         assert.equal(card.type, ComponentType.MediaGallery);
@@ -498,7 +508,8 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
         assert.deepEqual(album.items.map(i => i.media.url), images.slice(0, MULTI_IMAGE_PREVIEW_COUNT));
         assert.ok(![...card.items, ...album.items].some(i => i.spoiler));
         const remaining = count - album.items.length;
-        assert.equal(hint?.content, remaining ? `-# ... 還有 ${remaining} 張` : undefined);
+        assert.deepEqual(rest.map(c => c.content),
+          [...(remaining ? [`-# ... 還有 ${remaining} 張`] : []), "❤️ 2,357\u3000💬 44"]);
       }
       assert.equal(body.files[0].attachment, png);
       assert.equal(body.files[0].name, "threads.png");
@@ -535,8 +546,13 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
     assert.equal(payload.threadsCard.metadata.quotedPost.images.length, 1);
     assert.equal(payload.embeds[0].data.image.url, image);
     const album = async payload => {
-      const body = await resolveOutgoing(payload, {}, { renderThreadsCard: async () => Buffer.from("png") });
-      return body.components[2].items.map(i => i.media.url);
+      const body = await resolveOutgoing(payload, {}, { renderThreadsCard: async (meta, { framed, hideStats }) => {
+        assert.equal(framed, true);
+        assert.equal(hideStats, meta.images.length > 0, "borrowed photos keep the counts beside the text");
+        return Buffer.from("png");
+      } });
+      assert.equal(body.components[0].components.length, 3);
+      return body.components[0].components[2].items.map(i => i.media.url);
     };
     assert.deepEqual(await album(payload), [image + "?signature=example"]);
     const root = { author: "root", images: ["https://fbcdn.net/root.jpg"] };

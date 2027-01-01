@@ -24,7 +24,7 @@ const {
   hasMeaningfulText,
 } = require("./viewer-cards");
 const { spoilerLink } = require("./spoiler-preview");
-const { renderThreadsCard, selectPosts } = require("./threads-card");
+const { renderThreadsCard, selectPosts, statsLine } = require("./threads-card");
 const { fetchVideoAttachment, uploadLimitBytes } = require("./video");
 const { findBrokenEmbedVideo } = require("./embed-video-check");
 const { fetchSpoilerImageAttachments } = require("./image-attachment");
@@ -391,7 +391,7 @@ function threadsImages(metadata) {
   return [];
 }
 
-function threadsComponents(url, name, images, rows, spoiler) {
+function threadsComponents(url, name, images, rows, spoiler, stats) {
   const gallery = urls => new MediaGalleryBuilder().addItems(
     ...urls.map(url => ({ media: { url }, spoiler })),
   );
@@ -412,25 +412,33 @@ function threadsComponents(url, name, images, rows, spoiler) {
       new TextDisplayBuilder().setContent(`-# ... ${t("preview.moreImages", { n })}`),
     );
   }
+  if (stats) container.addTextDisplayComponents(new TextDisplayBuilder().setContent(stats));
   if (rows?.length) container.addActionRowComponents(...rows);
-  // Public cards use the same ordered children without the spoiler wrapper.
-  return spoiler ? [container.setSpoiler(true).toJSON()] : container.toJSON().components;
+  // No accent color: that is what draws the embed-style side bar.
+  return [container.setSpoiler(spoiler).toJSON()];
 }
 
 async function resolveThreadsCard(card, base, message, options) {
   const { canonicalUrl, metadata, spoiler = false } = card;
   const limit = Math.min(uploadLimitBytes(message.guild), message.attachmentSizeLimit ?? Infinity);
   if (!canAttachCard(message) || !(limit > 0)) return base;
-  const png = await renderThreadsCard(metadata, { render: options.renderThreadsCard });
+  const images = threadsImages(metadata);
+  // Public photos share one container with the card. The post's own counts
+  // then follow its photos, as on Threads. Borrowed photos (from a quote or an
+  // ancestor) leave the counts beside the text they belong to.
+  const framed = !spoiler && images.length > 0;
+  const stats = framed && metadata.images?.length ? statsLine(metadata) : "";
+  const png = await renderThreadsCard(metadata, {
+    render: options.renderThreadsCard, framed, hideStats: framed && Boolean(metadata.images?.length),
+  });
   if (!png || png.length > limit) return base;
   const name = spoiler ? "SPOILER_threads.png" : "threads.png";
   const files = [new AttachmentBuilder(png, { name })];
-  const images = threadsImages(metadata);
   if (spoiler || images.length) {
     try {
       const rows = spoiler ? card.rows : base.components;
       return {
-        files, components: threadsComponents(canonicalUrl, name, images, rows, spoiler),
+        files, components: threadsComponents(canonicalUrl, name, images, rows, spoiler, stats),
         flags: base.flags | MessageFlags.IsComponentsV2, allowedMentions: noMentions,
       };
     } catch {

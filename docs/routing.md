@@ -6,7 +6,7 @@ Top-level dispatcher: [src/preview.js](../src/preview.js). Per-platform builders
 
 [extractPreviewLinks](../src/url-routing.js) 先正規化網址，同一則訊息的相同網址優先防雷。從 [preview.js](../src/preview.js) 追到 [buildSpoilerPreview](../src/spoiler-preview.js) 和 [sendPreviews](../src/discord-io.js)。整張卡都要遮住，無法建卡時只貼防雷連結。[翻譯](../src/translation-preview.js) 的防雷結果僅供點擊者查看，不得更新公開卡片。用 `npm run test:routing` 和 `npm run test:translation` 驗證混貼、降級和私密回覆。
 
-Threads 公開圖卡的「翻譯成繁體中文」會在原文連結下方加入引用。「查看原文」直接移除譯文。一般訊息編輯 `content`，有附圖的 V2 訊息只改第一個 `TextDisplay` 與末尾按鈕，送回完整元件列表以保留兩個相簿和剩餘張數。忙碌、成功、還原、失敗四種編輯都不帶 `files` 或 `attachments`，讓 Discord 保留原附件。同一則訊息一次只接受一次操作，按鈕 ID 超過 100 字元時不建立按鈕。譯文按完整字素截斷，連結、換行、Markdown 跳脫、引言符號和張數提示合計最多 2000 字元。
+Threads 公開圖卡的「翻譯成繁體中文」會在原文連結下方加入引用。「查看原文」直接移除譯文。一般訊息編輯 `content`，有附圖的 V2 訊息只改外框內第一個 `TextDisplay` 與末尾按鈕，送回完整外框以保留兩個相簿、剩餘張數和互動數。舊訊息沒有外框，元件直接在最上層，兩種結構都由 [publicComponents](../src/utils.js) 讀取。忙碌、成功、還原、失敗四種編輯都不帶 `files` 或 `attachments`，讓 Discord 保留原附件。同一則訊息一次只接受一次操作，按鈕 ID 超過 100 字元時不建立按鈕。譯文按完整字素截斷，連結、換行、Markdown 跳脫、引言符號和張數提示合計最多 2000 字元。
 
 公開與防雷圖卡都可能使用 `IsComponentsV2`。翻譯以外層 `Container` 的 `spoiler: true` 辨識防雷訊息。防雷圖卡把原文連結、`attachment://SPOILER_threads.png`、原圖相簿、張數提示與按鈕放在同一個防雷容器內。圖卡與每張原圖都另設 `spoiler: true`。渲染失敗保留原防雷容器。Discord 拒收附件或容器（413、40005、50035）時只重送防雷連結。防雷翻譯在只給點擊者看的回覆中再加一層防雷容器，公開訊息保持原狀。
 
@@ -23,7 +23,7 @@ Threads 的 `/share/<token>` 會由 [src/threads-url.js](../src/threads-url.js) 
 [送出前](../src/discord-io.js) 檢查 `AttachFiles` 權限和上傳上限。[渲染器](../src/threads-card.js) 預設寬 400 CSS px，正文 17 px，輸出寬 1360 px。回覆優先保留首篇與目標，空間足夠才加直接父文。PNG 只畫頭像、作者資訊、內文、引用、回覆脈絡與互動數。公開預覽依附圖分兩種排法，兩者都停用提及，原文網址以角括號避免自動展開。
 
 - 沒有附圖時送 `<原文網址>`、`threads.png` 附件和適用的翻譯按鈕。
-- 有附圖時送一則 Components V2 訊息。原文連結下方的第一個 `MediaGallery` 只放 `attachment://threads.png`，第二個相簿放可逐張點開的 HTTPS 原圖。優先選目標貼文的相簿，沒有圖才依序找引用、直接上文與首篇，各層先看該篇再看其引用。只取一組相簿，最多顯示 `MULTI_IMAGE_PREVIEW_COUNT` 張（預設 3，上限 10）。其餘張數在相簿下方標示，翻譯按鈕放最下方。
+- 有附圖時送一則 Components V2 訊息，全部放進同一個不設強調色的 `Container`，所以沒有左側色條。PNG 去掉自己的外框，底色配合 Discord 深色主題。目標貼文自己有圖時，互動數改成照片下方的文字，借用引用或上文的照片時仍留在 PNG。原文連結下方的第一個 `MediaGallery` 只放 `attachment://threads.png`，第二個相簿放可逐張點開的 HTTPS 原圖。優先選目標貼文的相簿，沒有圖才依序找引用、直接上文與首篇，各層先看該篇再看其引用。只取一組相簿，最多顯示 `MULTI_IMAGE_PREVIEW_COUNT` 張（預設 3，上限 10）。其餘張數在相簿下方標示，接著是互動數，翻譯按鈕放最下方。
 
 缺附件權限、超過上限、排隊過久或渲染失敗就用原預覽。公開附件被 413 或 40005 拒絕、公開 V2 元件被 50035 拒絕時，只重送一次原 embed 或相簿。網路結果不明時不重送。
 
