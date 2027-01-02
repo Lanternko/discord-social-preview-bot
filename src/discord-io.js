@@ -435,14 +435,17 @@ async function resolveThreadsCard(card, base, message, options) {
   const limit = messageUploadLimit(message);
   if (!canAttachCard(message) || !(limit > 0)) return base;
   let images = video ? [] : threadsImages(metadata);
+  const sliced = images.length > 0 && slices?.length === images.length;
   const loading = images.length
-    ? (options.loadThreadsPhotos || loadPhotos)(images.slice(0, MAX_ALBUM_PHOTOS)) : [];
+    ? (options.loadThreadsPhotos || loadPhotos)(images.slice(0, MAX_ALBUM_PHOTOS), { keepOriginal: sliced }) : [];
   // Slices of one wide picture go out stitched. Any other album gets its card.
-  if (slices?.length === images.length) {
+  if (sliced) {
     const photos = await loading;
     const stitched = photos.every(Boolean) &&
       await (options.stitchDownloaded || stitchDownloaded)(photos.map(photo => photo.original), message.guild);
-    if (stitched) return withPanorama(base, stitched);
+    // The stitch only knows the server's limit. This message's may be lower.
+    if (stitched && stitched.buffer.length <= limit) return withPanorama(base, stitched);
+    for (const loaded of photos) if (loaded) delete loaded.original;
   }
   // One photo of the post's own is drawn into the card. Albums, photos borrowed
   // from a quote or parent, and hidden posts keep their separate gallery.
@@ -496,6 +499,10 @@ async function resolveThreadsCard(card, base, message, options) {
 // The card above, the playable upload below. Without both, the post keeps the
 // embed + player or viewer chain it had before, reusing a finished download.
 async function resolveThreadsVideo(card, base, message, options) {
+  // Discord rejects the whole message when a file comes without the permission.
+  if (!canAttachCard(message)) {
+    return resolveOutgoing(base, message, { ...options, fetchVideoAttachment: async () => null });
+  }
   const fetchVideo = options.fetchVideoAttachment || fetchVideoAttachment;
   const [video, body] = await Promise.all([
     fetchVideo(base.videoAttachment, message.guild),

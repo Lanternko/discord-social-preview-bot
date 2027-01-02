@@ -597,8 +597,8 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
     const payload = await buildThreadsPayload(THREADS_URL);
     const send = async (album, message = {}) => {
       const body = await resolveOutgoing(payload, message, {
-        loadThreadsPhotos: async urls => {
-          assert.deepEqual(urls, images);
+        loadThreadsPhotos: async (urls, { keepOriginal }) => {
+          assert.deepEqual([urls, keepOriginal], [images, false]);
           return album.map(data => data && { data });
         },
         renderThreadsCard: async () => Buffer.from("png"),
@@ -691,6 +691,12 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
       assert.deepEqual(await resolveOutgoing(payload, {}, opts), await resolveOutgoing(legacy, {}, opts));
       assert.ok(downloads <= 2, "the card path downloads once");
     }
+    // Without permission to attach, nothing is downloaded and the viewer link goes out.
+    downloads = 0;
+    const denied = { guild: { id: "g1", members: { me: {} } }, channel: { permissionsFor: () => ({ has: () => false }) } };
+    const link = await resolveOutgoing(payload, denied, options);
+    assert.deepEqual([link.files, downloads], [undefined, 0]);
+    assert.ok(link.content.includes("fzthreads.com"));
     // Each fits alone but not together: the player stays, without the card.
     downloads = 0;
     const tight = await resolveOutgoing(payload, { attachmentSizeLimit: 5 }, options);
@@ -1104,9 +1110,13 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
     assert.deepEqual(p.panoramaImages, images);
     // Stitched slices replace everything. Ordinary equal-size photos get the card.
     let cards = 0;
-    const send = stitched => resolveOutgoing(p, {}, {
+    let loaded;
+    const send = (stitched, message = {}) => resolveOutgoing(p, message, {
       stitchDownloaded: async originals => { assert.deepEqual(originals, images); return stitched; },
-      loadThreadsPhotos: async urls => urls.map(url => ({ data: Buffer.from("1234"), original: url })),
+      loadThreadsPhotos: async (urls, { keepOriginal }) => {
+        assert.equal(keepOriginal, true);
+        return loaded = urls.map(url => ({ data: Buffer.from("1234"), original: url }));
+      },
       renderThreadsCard: async () => { cards++; return Buffer.from("png"); },
     });
     const wide = await send({ buffer: Buffer.from("wide"), name: "panorama.jpg" });
@@ -1114,6 +1124,12 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
     const album = await send(null);
     assert.deepEqual(album.files.map(f => f.name), ["threads.png", "photo1.webp", "photo2.webp", "photo3.webp"]);
     assert.ok(!("embeds" in album || "panoramaImages" in album));
+    assert.ok(loaded.every(photo => !("original" in photo)), "a failed stitch lets go of the original files");
+    // This message may take less than its server does.
+    const big = { buffer: Buffer.alloc(100), name: "panorama.jpg" };
+    assert.equal((await send(big, { attachmentSizeLimit: 100 })).files[0].name, "panorama.jpg");
+    assert.deepEqual((await send(big, { attachmentSizeLimit: 99 })).files.map(f => f.name),
+      ["threads.png", "photo1.webp", "photo2.webp", "photo3.webp"]);
 
     _mockThreadsMetadata.imageSizes = [size, size, { width: 1080, height: 1080 }];
     const unequal = await buildThreadsPayload(THREADS_URL);

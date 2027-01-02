@@ -31,6 +31,7 @@ const FIT_STEPS = [
   { above: 1, quote: 1, body: 3, bare: true },
   { above: 1, quote: 1, body: 2, bare: true },
   { above: 1, quote: 1, body: 1, bare: true },
+  { above: 1, quote: 1, body: 1, bare: true, tight: true },
 ];
 // Outside this range a photo (a long screenshot, a panorama) would shrink the
 // whole card until neither it nor the text is readable. Those stay separate.
@@ -109,7 +110,7 @@ function rasterType(bytes) {
   return null;
 }
 
-async function downloadRaster(source, signal, width, height) {
+async function downloadRaster(source, signal, width, height, keepOriginal = false) {
   let url = new URL(source);
   for (let hop = 0; hop <= 3; hop++) {
     signal.throwIfAborted();
@@ -136,7 +137,7 @@ async function downloadRaster(source, signal, width, height) {
       .resize(width, height, { fit: "inside", withoutEnlargement: true })
       .webp({ quality: 92 }).toBuffer({ resolveWithObject: true });
     signal.throwIfAborted();
-    return { data, width: info.width, height: info.height, original: bytes };
+    return { data, width: info.width, height: info.height, ...(keepOriginal ? { original: bytes } : {}) };
   }
   throw new Error("Too many Threads image redirects");
 }
@@ -147,11 +148,11 @@ async function downloadImage(source, signal) {
   return dataUrl((await downloadRaster(source, signal, 160, 160)).data);
 }
 
-async function downloadPhoto(source, signal, width, height) {
+async function downloadPhoto(source, signal, width, height, keepOriginal) {
   if (!await photoSlots.acquire(signal)) throw new Error("No free download slot");
   try {
     const attempt = () => downloadRaster(
-      source, AbortSignal.any([signal, AbortSignal.timeout(PHOTO_ATTEMPT_MS)]), width, height);
+      source, AbortSignal.any([signal, AbortSignal.timeout(PHOTO_ATTEMPT_MS)]), width, height, keepOriginal);
     return await attempt().catch((error) => {
       if (signal.aborted) throw error;
       return attempt();
@@ -164,12 +165,13 @@ async function downloadPhoto(source, signal, width, height) {
 // A post's photos in order, each downloaded once: the card, the album and the
 // panorama stitch all work from this result. Threads signs its image links for a
 // few days only and Discord does not keep a copy, so a linked photo breaks
-// later. A photo that fails twice is null and the caller keeps its link.
-function loadPhotos(sources) {
+// later. A photo that fails twice is null and the caller keeps its link. Only the
+// stitch needs the original bytes, which would be up to 45 MiB for an album.
+function loadPhotos(sources, { keepOriginal = false } = {}) {
   const signal = AbortSignal.timeout(PHOTO_TIMEOUT_MS);
   return Promise.all(sources.map(async (source) => {
     try {
-      return await downloadPhoto(source, signal, 2048, 2048);
+      return await downloadPhoto(source, signal, 2048, 2048, keepOriginal);
     } catch (error) {
       console.log(`[threads-card] photo stays linked: ${error?.message || "unknown"}`);
       return null;
@@ -331,7 +333,14 @@ function documentHtml(rows, assets, nowSec, photo) {
       /* A post without words keeps its quote or photo count, or nothing would be left of it. */
       .bare-context :is(article:not(:last-child), aside) .stats,
       .bare-context article:not(:last-child) .text ~ :is(aside, .token),
-      .bare-context aside .text ~ .token { display:none }
+      .bare-context aside .text ~ .token,
+      .tight article:not(:last-child) .token ~ aside { display:none }
+      /* The quote a wordless post above still needs, on one line. */
+      .tight article:not(:last-child) aside { display:flex; align-items:center; gap:7px; margin-top:8px; padding:6px 10px }
+      .tight article:not(:last-child) aside header { min-width:0; max-width:60%; flex:none }
+      .tight article:not(:last-child) aside time { display:none }
+      .tight article:not(:last-child) aside .text { min-width:0; flex:1; margin-top:0 }
+      .tight article:not(:last-child) aside .token { margin-top:0; padding:0; border:0 }
     </style></head><body><main>${rows.map(({ post, optional, skipped, missingRoot }, index) =>
       `<article class="${optional ? "parent" : missingRoot ? "missing-root" : ""}" data-skipped="${skipped === null ? "unknown" : skipped || 0}">${postHtml(post, assets, nowSec, { photo: index === rows.length - 1 ? photo : null })}</article>`,
     ).join("")}</main></body></html>`;
@@ -370,10 +379,11 @@ async function captureCard(context, html) {
       parent.remove();
       showGap(skipped + 1);
     }
-    for (const { bare, ...lines } of steps) {
+    for (const { bare, tight, ...lines } of steps) {
       if (!tooTall()) break;
       for (const [part, count] of Object.entries(lines)) main.style.setProperty(`--${part}`, count);
       main.classList.toggle("bare-context", Boolean(bare));
+      main.classList.toggle("tight", Boolean(tight));
     }
     return { width: main.offsetWidth, height: Math.ceil(main.getBoundingClientRect().height) };
   }, { limits: MAX_TEXT_HEIGHT, steps: FIT_STEPS });

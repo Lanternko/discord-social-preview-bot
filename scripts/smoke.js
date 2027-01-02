@@ -6209,6 +6209,41 @@ const ogRaceCases = [
     }
   });
 
+  // Needs the real browser: only a render shows how tall the text ends up.
+  const chromium = require("playwright").chromium.executablePath();
+  if (!require("fs").existsSync(chromium)) console.log("  - skipped Threads card height: Chromium is not installed");
+  else await itAsync("Threads cards stay within their text height, whatever the first post holds", async () => {
+    const { renderThreadsCard, closeThreadsCardBrowser } = require("../src/threads-card");
+    const sharp = require("sharp");
+    const post = { author: "long_account_name_for_this_test", verified: true, takenAt: 1790000000, text: "",
+      images: [], likeCount: 128000, replyCount: 23000, repostCount: 45000, shareCount: 12000, ancestors: [] };
+    const text = "這是一段用來測試換行的長文字，看看排不下的時候會怎麼處理。".repeat(20);
+    const pictures = { ...post, images: ["a", "b", "c"] };
+    const src = "data:image/webp;base64," + (await sharp({
+      create: { width: 300, height: 300, channels: 3, background: "red" } }).webp().toBuffer()).toString("base64");
+    const photoHeight = 372;
+    try {
+      for (const [name, first] of Object.entries({
+        "quoted pictures": { ...post, quotedPost: pictures },
+        "pictures and quoted pictures": { ...pictures, quotedPost: pictures },
+        "quoted words": { ...post, quotedPost: { ...post, text } },
+        "words": { ...post, text, quotedPost: pictures },
+      })) {
+        const reply = { ...post, isReply: true, text };
+        const metadata = { ...reply, images: ["own"], quotedPost: pictures,
+          ancestors: [{ ...first, code: "a" }, { ...reply, code: "b" }, { ...reply, code: "c" }] };
+        for (const [photo, limit] of [[{ src, width: 300, height: 300 }, 360 + photoHeight], [null, 500]]) {
+          const card = await renderThreadsCard(metadata, { photo, timeoutMs: 20_000 });
+          assert.ok(card, name);
+          const { width, height } = await sharp(card).metadata();
+          assert.ok(height * 400 / width <= limit + 1, `${name}: ${Math.round(height * 400 / width)} > ${limit}`);
+        }
+      }
+    } finally {
+      await closeThreadsCardBrowser();
+    }
+  });
+
   await itAsync("Threads card takes a readable photo and leaves long, wide or broken ones separate", async () => {
     const { loadPhotos, cardPhoto } = require("../src/threads-card");
     const sharp = require("sharp");
@@ -6228,13 +6263,14 @@ const ogRaceCases = [
       // Album photos keep their shape and order; one bad photo does not cost the rest.
       const long = await sized(300, 900);
       global.fetch = async (src) => src.pathname === "/bad" ? new Response(null, { status: 404 }) : new Response(long);
-      const [first, bad, last] = await loadPhotos([url, "https://images.cdninstagram.com/bad", url]);
+      const [first, bad, last] = await loadPhotos([url, "https://images.cdninstagram.com/bad", url], { keepOriginal: true });
       assert.equal(bad, null);
       for (const photo of [first, last]) {
         const { format, width, height } = await sharp(photo.data).metadata();
         assert.deepEqual([format, width, height], ["webp", 300, 900]);
         assert.ok(photo.original.equals(long), "the untouched bytes stay available for stitching");
       }
+      assert.ok(!("original" in (await loadPhotos([url]))[0]), "nothing else holds on to them");
       global.fetch = async () => new Response(null, { status: 404 });
       assert.deepEqual(await loadPhotos([url]), [null]);
       assert.equal(cardPhoto(null), null);
