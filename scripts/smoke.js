@@ -5501,7 +5501,7 @@ it("treats everything before the linked post as reply context", () => {
     {
       code: "ROOT", author: "star_wars9fu", text: "Bruh",
       avatarUrl: null, verified: null, takenAt: null, isReply: null,
-      likeCount: null, replyCount: null, quotedPost: null,
+      likeCount: null, replyCount: null, repostCount: null, shareCount: null, quotedPost: null,
       images: [], imageSizes: [], video: null, imageCount: 0, videoCount: 0,
     },
   ]);
@@ -5512,7 +5512,7 @@ it("preserves card fields and one level of quoted media on both the target and a
     user: { username: "quoted", is_verified: false, profile_pic_url: photo.url },
     caption: { text: "引文" }, taken_at: 100, like_count: 0,
     image_versions2: { candidates: [photo] },
-    text_post_app_info: { direct_reply_count: 0, share_info: { quoted_post: {} } },
+    text_post_app_info: { direct_reply_count: 0, repost_count: 3, quote_count: 2, reshare_count: 7, share_info: { quoted_post: {} } },
   };
   const post = {
     user: { username: "author", is_verified: true, profile_pic_url: photo.url },
@@ -5532,6 +5532,8 @@ it("preserves card fields and one level of quoted media on both the target and a
     assert.equal(item.takenAt, 120);
     assert.equal(item.likeCount, 0);
     assert.equal(item.replyCount, null);
+    assert.equal(item.repostCount, null);
+    assert.equal(item.shareCount, null);
     assert.deepEqual(item.images, []);
     assert.equal(item.quotedPost.author, "quoted");
     assert.equal(item.quotedPost.text, "引文");
@@ -5540,6 +5542,8 @@ it("preserves card fields and one level of quoted media on both the target and a
     assert.equal(item.quotedPost.avatarUrl, photo.url);
     assert.equal(item.quotedPost.likeCount, 0);
     assert.equal(item.quotedPost.replyCount, 0);
+    assert.equal(item.quotedPost.repostCount, 5);
+    assert.equal(item.quotedPost.shareCount, 7);
     assert.deepEqual(item.quotedPost.images, [photo.url]);
     assert.deepEqual(item.quotedPost.imageSizes, [{ width: 640, height: 480 }]);
     assert.equal(item.quotedPost.quotedPost, null);
@@ -6101,8 +6105,8 @@ const ogRaceCases = [
     const { THREADS_TEXT_CARD_MAX_CONCURRENT } = require("../src/config");
     const release = Promise.withResolvers();
     let started = 0;
-    const render = async (_, { preset }) => {
-      assert.equal(preset, "mobile400");
+    const render = async (_, { preset, photo }) => {
+      assert.equal(preset, photo ? "mobile400" : "wide560");
       started++;
       return release.promise;
     };
@@ -6121,7 +6125,7 @@ const ogRaceCases = [
     assert.equal(result, null);
     assert.ok(signal.aborted);
     late.resolve(Buffer.from("late"));
-    assert.ok(await renderThreadsCard({}, { render }));
+    assert.ok(await renderThreadsCard({}, { render, photo: {} }));
     assert.equal(started, running.length + 1);
   });
 

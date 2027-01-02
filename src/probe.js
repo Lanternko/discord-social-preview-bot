@@ -124,6 +124,8 @@ function normalizeThreadsMetadata(metadata) {
     text: metadata.text ?? metadata.postText ?? null,
     likeCount: metadata.likeCount ?? null,
     replyCount: metadata.replyCount ?? null,
+    repostCount: metadata.repostCount ?? null,
+    shareCount: metadata.shareCount ?? null,
     isReply: metadata.isReply ?? null,
     quotedPost: metadata.quotedPost ?? null,
     title: metadata.title,

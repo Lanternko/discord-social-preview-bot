@@ -7,12 +7,16 @@ const {
   THREADS_TEXT_CARD_MAX_CONCURRENT: MAX_CARDS,
 } = require("./config");
 
+// Discord desktop fits a picture into 600x350 and scales the card up or down to
+// it. 560 wide lands the text near Discord's own size. A card with a photo is
+// limited by its height and shrinks instead, so it keeps the narrow layout.
 const layouts = {
-  desktop680: { width: 680, font: 15.5, scale: 2, padding: 23, avatar: 38, gap: 13 },
+  wide560: { width: 560, font: 16, scale: 2.5, padding: 18, avatar: 36, gap: 12 },
   mobile400: { width: 400, font: 17, scale: 3.4, padding: 14, avatar: 36, gap: 10 },
 };
 const MAX_BYTES = 5 * 1024 * 1024;
 const MAX_PIXELS = 16_000_000;
+const MAX_TEXT_HEIGHT = 640;
 // Outside this range a photo (a long screenshot, a panorama) would shrink the
 // whole card until neither it nor the text is readable. Those stay separate.
 const PHOTO_RATIO = { min: 0.7, max: 2.5 };
@@ -155,18 +159,18 @@ function escapeText(value) {
     .replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 }
 
-const paths = [
-  "M12 21C10 19.8 2 14.4 2 8.3C2 2.5 9 1.1 12 6C15 1.1 22 2.5 22 8.3C22 14.4 14 19.8 12 21Z",
-  "M20.4 16.3A9.3 9.3 0 1 0 16.2 20.4L21.5 21.5Z",
-  "M2 9C5 2 15.5 1.5 20 8M2 4V9H7M22 15C19 22 8.5 22.5 4 16M22 20V15H17",
-  "M3 4.8Q2.3 1.8 5.2 3.1L21 10.7Q23.3 12 21 13.3L5.2 20.9Q2.3 22.2 3 19.2L5 12Z M5 12H17",
+// Like, reply, repost and share, matching the outlines and sizes on threads.com.
+const icons = [
+  [20, "M16.5 2c-1.666 0-3.278.707-4.5 1.937C10.778 2.707 9.166 2 7.5 2c-4.122 0-7 3.084-7 7.5 0 4.628 4.345 9.962 10.811 13.272a1.507 1.507 0 0 0 1.378 0C19.155 19.462 23.5 14.128 23.5 9.5c0-4.416-2.878-7.5-7-7.5zM12 20.876c-5.692-2.98-9.5-7.53-9.5-11.376 0-3.341 1.963-5.5 5-5.5 2 0 3.75 1.75 4.5 3.5.75-1.75 2.5-3.5 4.5-3.5 3.038 0 5 2.159 5 5.5 0 3.847-3.808 8.396-9.5 11.376z"],
+  [20, "M12 3a9 9 0 0 0 0 18c1.414 0 2.75-.325 3.937-.904a1 1 0 0 1 .614-.086l4.206.752-.764-4.17a1 1 0 0 1 .086-.621C20.67 14.774 21 13.427 21 12a9 9 0 0 0-9-9zM1 12C1 5.925 5.925 1 12 1s11 4.925 11 11c0 1.62-.351 3.162-.982 4.549l.966 5.27a1 1 0 0 1-1.16 1.165l-5.312-.95C15.134 22.656 13.606 23 12 23 5.925 23 1 18.075 1 12z"],
+  [20, "M4.516 6.999a8.99 8.99 0 0 1 7.483-4 9.002 9.002 0 0 1 8.294 5.498 1 1 0 0 0 1.842-.78A11.002 11.002 0 0 0 11.999 1C8.278 1 4.99 2.848 3 5.674V3a1 1 0 1 0-2 0v5a1 1 0 0 0 1 1h5a1 1 0 0 0 0-2H4.517zM2.396 14.971a1 1 0 0 1 1.31.532A9.002 9.002 0 0 0 12 21 8.99 8.99 0 0 0 19.483 17h-2.484a1 1 0 1 1 0-2h5a1 1 0 0 1 1 1v5a1 1 0 1 1-2 0v-2.675A10.986 10.986 0 0 1 12 23a11.002 11.002 0 0 1-10.135-6.718 1 1 0 0 1 .532-1.31z"],
+  [18, "M7.247 1.499C4.183-.187.6 2.643 1.53 6.014L3.182 12 1.53 17.986c-.93 3.37 2.653 6.201 5.717 4.515l13.578-7.468c2.39-1.315 2.39-4.75 0-6.066L7.246 1.5zM3.458 5.482c-.46-1.666 1.311-3.064 2.825-2.231L19.86 10.72c.142.077.263.172.365.28H4.98L3.458 5.482zM4.981 13l-1.523 5.518c-.46 1.665 1.311 3.064 2.825 2.231l13.577-7.468c.142-.078.263-.173.365-.281H4.98z"],
 ];
 
 function interactions(post) {
   const counts = [post.likeCount, post.replyCount, post.repostCount, post.shareCount];
-  return `<div class="stats">${paths.map((path, index) =>
-    `<span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
-      stroke-linejoin="round" stroke-linecap="round"><path d="${path}"/></svg>${formatCount(counts[index])}</span>`,
+  return `<div class="stats">${icons.map(([size, path], index) =>
+    `<span><svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="currentColor" fill-rule="evenodd"><path d="${path}"/></svg>${formatCount(counts[index])}</span>`,
   ).join("")}</div>`;
 }
 
@@ -221,9 +225,8 @@ function documentHtml(rows, assets, nowSec, layout, photo) {
       aside .avatar { width:24px; height:24px; font-size:13px; margin:0 2px 0 0 }
       aside .text { margin-top:4px; -webkit-line-clamp:5 }
       .stats { display:flex; align-items:center; gap:${width === 400 ? 17 : 23}px;
-        margin-top:14px; color:#c9c9c9; font-size:14px; line-height:1.2; flex-wrap:wrap; row-gap:4px }
+        margin-top:14px; color:#ccc; font-size:13.5px; line-height:1.2; flex-wrap:wrap; row-gap:4px }
       .stats span { display:flex; align-items:center; gap:5px }
-      .stats svg { width:21px; height:21px }
       .compact article:not(:last-child) .text, .compact aside .text { -webkit-line-clamp:3 }
     </style></head><body><main>${rows.map(({ post, optional, skipped, missingRoot }, index) =>
       `<article class="${optional ? "parent" : missingRoot ? "missing-root" : ""}" data-skipped="${skipped === null ? "unknown" : skipped || 0}">${postHtml(post, assets, nowSec, { photo: index === rows.length - 1 ? photo : null })}</article>`,
@@ -264,7 +267,7 @@ async function captureCard(context, html, width) {
     }
     if (textHeight() > maxHeight) main.classList.add("compact");
     return Math.ceil(main.getBoundingClientRect().height);
-  }, width * 1.6);
+  }, MAX_TEXT_HEIGHT);
   return page.screenshot({
     type: "png", omitBackground: true, clip: { x: 0, y: 0, width, height }, fullPage: true,
   });
@@ -315,8 +318,8 @@ async function renderCard(metadata, { preset, nowSec, signal, photo }) {
 // Queue time, avatar downloads, browser startup, decode and capture share one
 // budget. Even if a renderer ignores cancellation, its late PNG is discarded.
 async function renderThreadsCard(metadata, {
-  preset = "mobile400", nowSec = Math.floor(Date.now() / 1000),
-  render = renderCard, timeoutMs = CARD_TIMEOUT_MS, photo = null,
+  nowSec = Math.floor(Date.now() / 1000), render = renderCard, timeoutMs = CARD_TIMEOUT_MS,
+  photo = null, preset = photo ? "mobile400" : "wide560",
 } = {}) {
   const deadline = performance.now() + timeoutMs;
   const controller = new AbortController();

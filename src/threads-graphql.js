@@ -149,6 +149,8 @@ function shapePost(post, includeQuote = true) {
   post ??= {};
   const info = post.text_post_app_info;
   const quote = info?.share_info?.quoted_post;
+  // Threads' own repost number counts quote posts too.
+  const reposts = [info?.repost_count, info?.quote_count].filter(Number.isFinite);
   const { images, imageSizes, videos } = collectMedia(post);
   return {
     code: post.code ?? null,
@@ -159,6 +161,8 @@ function shapePost(post, includeQuote = true) {
     text: post.caption?.text || null,
     likeCount: post.like_count ?? null,
     replyCount: info?.direct_reply_count ?? null,
+    repostCount: reposts.length ? reposts.reduce((sum, count) => sum + count) : null,
+    shareCount: info?.reshare_count ?? null,
     isReply: info?.is_reply ?? null,
     quotedPost: includeQuote && quote ? shapePost(quote, false) : null,
     images,
