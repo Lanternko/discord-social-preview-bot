@@ -24,7 +24,8 @@ const {
   hasMeaningfulText,
 } = require("./viewer-cards");
 const { spoilerLink } = require("./spoiler-preview");
-const { renderThreadsCard, selectPosts, statsLine } = require("./threads-card");
+const { threadsAltText } = require("./platforms/threads");
+const { renderThreadsCard, selectPosts, loadPhoto } = require("./threads-card");
 const { fetchVideoAttachment, uploadLimitBytes } = require("./video");
 const { findBrokenEmbedVideo } = require("./embed-video-check");
 const { fetchSpoilerImageAttachments } = require("./image-attachment");
@@ -391,14 +392,18 @@ function threadsImages(metadata) {
   return [];
 }
 
-function threadsComponents(url, name, images, rows, spoiler, stats) {
-  const gallery = urls => new MediaGalleryBuilder().addItems(
-    ...urls.map(url => ({ media: { url }, spoiler })),
+const THREADS_VIDEO_NAME = "video.mp4";
+
+function threadsComponents({ url, name, alt, video, images, rows, spoiler }) {
+  const gallery = (urls, description) => new MediaGalleryBuilder().addItems(
+    ...urls.map(url => ({ media: { url }, spoiler, ...(description ? { description } : {}) })),
   );
   const container = new ContainerBuilder()
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(`<${url}>`))
-    .addMediaGalleryComponents(gallery([`attachment://${name}`]));
-  if (images.length) {
+    .addMediaGalleryComponents(gallery([`attachment://${name}`], alt));
+  if (video) {
+    container.addMediaGalleryComponents(gallery([`attachment://${THREADS_VIDEO_NAME}`]));
+  } else if (images.length) {
     const shown = images.slice(0, MULTI_IMAGE_PREVIEW_COUNT);
     for (const src of shown) {
       const parsed = new URL(src);
@@ -412,33 +417,32 @@ function threadsComponents(url, name, images, rows, spoiler, stats) {
       new TextDisplayBuilder().setContent(`-# ... ${t("preview.moreImages", { n })}`),
     );
   }
-  if (stats) container.addTextDisplayComponents(new TextDisplayBuilder().setContent(stats));
   if (rows?.length) container.addActionRowComponents(...rows);
-  // No accent color: that is what draws the embed-style side bar.
-  return [container.setSpoiler(spoiler).toJSON()];
+  // Public cards use the same ordered children without the spoiler wrapper.
+  return spoiler ? [container.setSpoiler(true).toJSON()] : container.toJSON().components;
 }
 
 async function resolveThreadsCard(card, base, message, options) {
-  const { canonicalUrl, metadata, spoiler = false } = card;
+  const { canonicalUrl, metadata, spoiler = false, video = false } = card;
   const limit = Math.min(uploadLimitBytes(message.guild), message.attachmentSizeLimit ?? Infinity);
   if (!canAttachCard(message) || !(limit > 0)) return base;
-  const images = threadsImages(metadata);
-  // Public photos share one container with the card. The post's own counts
-  // then follow its photos, as on Threads. Borrowed photos (from a quote or an
-  // ancestor) leave the counts beside the text they belong to.
-  const framed = !spoiler && images.length > 0;
-  const stats = framed && metadata.images?.length ? statsLine(metadata) : "";
-  const png = await renderThreadsCard(metadata, {
-    render: options.renderThreadsCard, framed, hideStats: framed && Boolean(metadata.images?.length),
-  });
-  if (!png || png.length > limit) return base;
-  const name = spoiler ? "SPOILER_threads.png" : "threads.png";
-  const files = [new AttachmentBuilder(png, { name })];
-  if (spoiler || images.length) {
+  // One photo of the post's own is drawn into the card. Albums, photos borrowed
+  // from a quote or parent, and hidden posts keep their separate gallery.
+  const photo = !spoiler && metadata.images?.length === 1
+    ? await (options.loadThreadsPhoto || loadPhoto)(metadata.images[0]) : null;
+  const image = await renderThreadsCard(metadata, { render: options.renderThreadsCard, photo });
+  if (!image || image.length > limit) return base;
+  const name = spoiler ? "SPOILER_threads.png" : photo ? "threads.webp" : "threads.png";
+  // A hidden post's words must not surface in search results.
+  const alt = spoiler ? undefined : threadsAltText(metadata);
+  const files = [new AttachmentBuilder(image, { name, description: alt })];
+  const images = photo ? [] : threadsImages(metadata);
+  if (spoiler || video || photo || images.length) {
     try {
       const rows = spoiler ? card.rows : base.components;
       return {
-        files, components: threadsComponents(canonicalUrl, name, images, rows, spoiler, stats),
+        files,
+        components: threadsComponents({ url: canonicalUrl, name, alt, video, images, rows, spoiler }),
         flags: base.flags | MessageFlags.IsComponentsV2, allowedMentions: noMentions,
       };
     } catch {
@@ -452,8 +456,24 @@ async function resolveThreadsCard(card, base, message, options) {
   };
 }
 
+// The card above, the playable upload below. Without both, the post keeps the
+// embed + player or viewer chain it had before, reusing a finished download.
+async function resolveThreadsVideo(card, base, message, options) {
+  const fetchVideo = options.fetchVideoAttachment || fetchVideoAttachment;
+  const [video, body] = await Promise.all([
+    fetchVideo(base.videoAttachment, message.guild),
+    resolveThreadsCard(card, base, message, options),
+  ]);
+  if (!video || body === base) {
+    return resolveOutgoing(base, message, { ...options, fetchVideoAttachment: async () => video });
+  }
+  body.files.push(new AttachmentBuilder(video.buffer, { name: THREADS_VIDEO_NAME }));
+  return body;
+}
+
 async function resolveOutgoing(payload, message, options = {}) {
   const { threadsCard, ...base } = payload;
+  if (threadsCard?.video) return resolveThreadsVideo(threadsCard, base, message, options);
   if (threadsCard) return resolveThreadsCard(threadsCard, base, message, options);
   if (base.spoilerImages)
     return await resolveSpoilerImages(base, message, options);
@@ -551,7 +571,14 @@ async function sendPreviews(message, payloads, options = {}) {
       const rejectedV2 = isComponentsV2(base) && (error?.code === 50035 || isUploadTooLarge(error));
       if (payload.threadsCard && base.files && (rejectedV2 || isUploadTooLarge(error))) {
         const { threadsCard, ...fallback } = payload;
-        base = threadsCard.spoiler ? spoilerLink(threadsCard.canonicalUrl) : fallback;
+        if (threadsCard.video) {
+          // Too large: assume the video is at fault. Otherwise only the layout
+          // was refused, and the embed can still carry the player.
+          base = await resolveOutgoing(fallback, message, isUploadTooLarge(error)
+            ? { ...options, fetchVideoAttachment: async () => null } : options);
+        } else {
+          base = threadsCard.spoiler ? spoilerLink(threadsCard.canonicalUrl) : fallback;
+        }
       } else if (rejectedV2) {
         // Rejected hidden previews must never re-enter the public fallback chain.
         base = spoilerLink(payload.sourceUrl);

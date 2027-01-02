@@ -5,7 +5,7 @@ const { fetchThreadsMetadata } = require('./probe');
 const { threadsCardText, threadsEmbedText } = require('./platforms/threads');
 const { requestTranslationWithRetry, PROMPT_VERSION } = require('./ai/translation');
 const { translationAvailable, reserveTranslation } = require('./ai/translation-policy');
-const { escapeDiscordText, publicComponents, trimDescription } = require('./utils');
+const { escapeDiscordText, trimDescription } = require('./utils');
 
 // Both caches live a day: a big server keeps clicking an old post long after
 // the first translation, and every repeat within the day should cost nothing.
@@ -231,21 +231,12 @@ function buttonEdit(message, post, action, content) {
   if (!hasFlag(message, MessageFlags.IsComponentsV2)) {
     return { components: rows, allowedMentions: noMentions };
   }
-  const children = publicComponents(message.components);
-  const components = children.slice(0, -1);
+  const components = message.components.slice(0, -1);
   if (content !== undefined) {
     const lead = components[0];
     components[0] = { ...(lead.toJSON?.() ?? lead), content };
   }
-  const edited = [...components, ...rows];
-  if (children === message.components) return { components: edited, allowedMentions: noMentions };
-  const [container] = message.components;
-  return {
-    components: [{
-      ...(container.toJSON?.() ?? container), components: edited.map(c => c.toJSON?.() ?? c),
-    }],
-    allowedMentions: noMentions,
-  };
+  return { components: [...components, ...rows], allowedMentions: noMentions };
 }
 
 function renderInPlace(message, meta, text, translated, originalEmbedText) {
@@ -263,10 +254,9 @@ function renderInPlace(message, meta, text, translated, originalEmbedText) {
     return { embeds: [embed, ...rest], ...buttonEdit(message, post, action) };
   }
   const v2 = hasFlag(message, MessageFlags.IsComponentsV2);
-  const children = v2 ? publicComponents(message.components) : [];
-  const link = v2 ? children[0].content : message.content;
+  const link = v2 ? message.components[0].content : message.content;
   const base = (link || '').split(LINK_MARK)[0];
-  const hintLength = v2 ? children.slice(1).reduce((sum, c) =>
+  const hintLength = v2 ? message.components.slice(1).reduce((sum, c) =>
     sum + (c.type === ComponentType.TextDisplay ? c.content.length : 0), 0) : 0;
   const budget = CONTENT_LIMIT - hintLength - base.length - LINK_MARK.length;
   const content = translated && budget >= 3 ? base + LINK_MARK + quote(text, budget) : base;
@@ -368,9 +358,8 @@ async function updateTranslation(interaction, post, action, deps) {
   const { message } = interaction;
   const v2 = hasFlag(message, MessageFlags.IsComponentsV2);
   const spoiler = v2 && message.components?.some(c => c.type === ComponentType.Container && c.spoiler === true);
-  const children = publicComponents(message.components);
-  if (v2 && !spoiler && (children[0]?.type !== ComponentType.TextDisplay ||
-      children.at(-1)?.type !== ComponentType.ActionRow)) {
+  if (v2 && !spoiler && (message.components?.[0]?.type !== ComponentType.TextDisplay ||
+      message.components.at(-1)?.type !== ComponentType.ActionRow)) {
     // Never replace an unrecognized V2 layout with just a button.
     await interaction.reply({ content: '這個翻譯按鈕目前無法使用。', flags: MessageFlags.Ephemeral });
     return true;

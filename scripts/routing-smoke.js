@@ -469,7 +469,7 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
     for (const count of [0, 1, 2, 12]) {
       const images = Array.from({ length: count }, (_, i) => `https://fbcdn.net/${i}.jpg`);
       _mockThreadsMetadata = {
-        ...apiText, image: images[0], images, imageCount: count, likeCount: 2357, replyCount: 44, repostCount: 0,
+        ...apiText, image: images[0], images, imageCount: count,
         twitterCard: count ? "summary_large_image" : "summary",
       };
       const payload = await buildThreadsPayload(THREADS_URL);
@@ -477,12 +477,10 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
       assert.deepEqual(payload.threadsCard.metadata.images, images);
       assert.ok(payload.embeds[0].data.description.includes("original context"));
       let renders = 0;
-      const options = { renderThreadsCard: async (meta, { framed, hideStats }) => {
-        renders++;
-        assert.equal(meta.text, apiText.postText);
-        assert.deepEqual([framed, hideStats], [count > 0, count > 0]);
-        return png;
-      } };
+      const options = {
+        loadThreadsPhoto: async () => null,
+        renderThreadsCard: async meta => { renders++; assert.equal(meta.text, apiText.postText); return png; },
+      };
       const body = await resolveOutgoing(payload, message, options);
       if (!count) {
         assert.equal(body.flags, MessageFlags.SuppressEmbeds);
@@ -494,25 +492,22 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
         assert.equal(wire.body.content, undefined);
         assert.equal(wire.body.embeds, undefined);
         assert.deepEqual(wire.files.map(file => file.name), ["threads.png"]);
-        assert.equal(wire.body.components.length, 1);
-        const [container] = wire.body.components;
-        assert.equal(container.type, ComponentType.Container);
-        assert.ok(!container.spoiler);
-        assert.equal(container.accent_color, undefined, "an accent color brings back the side bar");
-        const [link, card, album, ...rest] = container.components;
+        const [link, card, album, hint] = wire.body.components;
         assert.equal(link.type, ComponentType.TextDisplay);
         assert.equal(link.content, `<${THREADS_URL}>`);
         assert.equal(card.type, ComponentType.MediaGallery);
         assert.deepEqual(card.items.map(i => i.media.url), ["attachment://threads.png"]);
+        assert.ok(card.items[0].description.startsWith(`@${payload.threadsCard.metadata.author}\n${apiText.postText}`), "the shared post leads the searchable alt");
+        assert.ok(card.items[0].description.includes("original context"));
         assert.equal(album.type, ComponentType.MediaGallery);
         assert.deepEqual(album.items.map(i => i.media.url), images.slice(0, MULTI_IMAGE_PREVIEW_COUNT));
         assert.ok(![...card.items, ...album.items].some(i => i.spoiler));
         const remaining = count - album.items.length;
-        assert.deepEqual(rest.map(c => c.content),
-          [...(remaining ? [`-# ... 還有 ${remaining} 張`] : []), "❤️ 2,357\u3000💬 44"]);
+        assert.equal(hint?.content, remaining ? `-# ... 還有 ${remaining} 張` : undefined);
       }
       assert.equal(body.files[0].attachment, png);
       assert.equal(body.files[0].name, "threads.png");
+      assert.ok(body.files[0].description.includes(apiText.postText));
       assert.deepEqual(body.allowedMentions, { parse: [], repliedUser: false });
       assert.ok(!("threadsCard" in body || "embeds" in body));
       const fallback = { embeds: payload.embeds };
@@ -534,6 +529,69 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
     }
   });
 
+  await it("Threads: a single photo of its own is drawn into the card", async () => {
+    const { ComponentType } = require("discord.js");
+    const own = "https://fbcdn.net/own.jpg";
+    const photo = { src: "data:,", width: 4, height: 3 };
+    const loaded = [];
+    const options = {
+      loadThreadsPhoto: async src => { loaded.push(src); return photo; },
+      renderThreadsCard: async (_meta, { photo: drawn }) => Buffer.from(drawn === photo ? "photo" : "plain"),
+    };
+    _mockThreadsMetadata = { ...apiText, image: own, images: [own], imageCount: 1, twitterCard: "summary_large_image" };
+    const payload = await buildThreadsPayload(THREADS_URL);
+    const body = await resolveOutgoing(payload, {}, options);
+    assert.equal(body.files[0].name, "threads.webp");
+    assert.equal(body.files[0].attachment.toString(), "photo");
+    const parts = body.components.map(c => c.toJSON?.() ?? c);
+    assert.deepEqual(parts.map(c => c.type), [ComponentType.TextDisplay, ComponentType.MediaGallery]);
+    assert.equal(parts[1].items[0].media.url, "attachment://threads.webp");
+    assert.ok(parts[1].items[0].description.includes(apiText.postText));
+    // Albums, and a photo that belongs to a quoted post, stay separate.
+    loaded.length = 0;
+    _mockThreadsMetadata = { ..._mockThreadsMetadata, images: [own, own + "?2"], imageCount: 2 };
+    assert.equal((await resolveOutgoing(await buildThreadsPayload(THREADS_URL), {}, options)).components.length, 3);
+    _mockThreadsMetadata = { ...apiText, quotedPost: { author: "q", images: [own] } };
+    assert.equal((await resolveOutgoing(await buildThreadsPayload(THREADS_URL), {}, options)).components.length, 3);
+    assert.deepEqual(loaded, []);
+  });
+
+  await it("Threads: a video gets the card above its player, or its previous preview", async () => {
+    _mockThreadsMetadata = { ...apiText, image: "https://x/t.jpg", videoCount: 1, video: "https://cdn.example/v.mp4" };
+    const payload = await buildThreadsPayload(THREADS_URL);
+    assert.equal(payload.threadsCard.video, true);
+    const mp4 = { buffer: Buffer.from("mp4"), name: "v.mp4" };
+    let downloads = 0;
+    const options = {
+      fetchVideoAttachment: async () => { downloads++; return mp4; },
+      renderThreadsCard: async () => Buffer.from("png"),
+    };
+    const body = await resolveOutgoing(payload, {}, options);
+    assert.deepEqual(body.files.map(f => f.name), ["threads.png", "video.mp4"]);
+    const [, card, player] = body.components.map(c => c.toJSON?.() ?? c);
+    assert.ok(card.items[0].description.includes(apiText.postText));
+    assert.deepEqual(player.items.map(i => i.media.url), ["attachment://video.mp4"]);
+    assert.ok(!("embeds" in body || "content" in body || "videoAttachment" in body));
+
+    const { threadsCard, ...legacy } = payload;
+    for (const miss of [{ renderThreadsCard: async () => null }, { fetchVideoAttachment: async () => null }]) {
+      downloads = 0;
+      const opts = { ...options, ...miss };
+      assert.deepEqual(await resolveOutgoing(payload, {}, opts), await resolveOutgoing(legacy, {}, opts));
+      assert.ok(downloads <= 2, "the card path downloads once");
+    }
+
+    for (const [error, keepsVideo] of [[{ status: 413 }, false], [{ code: 40005 }, false], [{ code: 50035 }, true]]) {
+      const attempts = [];
+      const send = async data => { attempts.push(data); if (attempts.length === 1) throw error; return {}; };
+      await sendPreviews({ inGuild: () => false, reply: send, channel: { send } }, [payload], options);
+      assert.equal(attempts.length, 2);
+      assert.equal(Boolean(attempts[1].files?.length), keepsVideo);
+      assert.ok(!attempts[1].components?.length && !attempts[1].threadsCard);
+      if (!keepsVideo) assert.ok(attempts[1].content.includes("fzthreads.com"));
+    }
+  });
+
   await it("Threads: one gallery prefers the target, then its quote, then reply context", async () => {
     const image = "https://fbcdn.net/quoted.jpg";
     _mockThreadsMetadata = {
@@ -546,13 +604,10 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
     assert.equal(payload.threadsCard.metadata.quotedPost.images.length, 1);
     assert.equal(payload.embeds[0].data.image.url, image);
     const album = async payload => {
-      const body = await resolveOutgoing(payload, {}, { renderThreadsCard: async (meta, { framed, hideStats }) => {
-        assert.equal(framed, true);
-        assert.equal(hideStats, meta.images.length > 0, "borrowed photos keep the counts beside the text");
-        return Buffer.from("png");
-      } });
-      assert.equal(body.components[0].components.length, 3);
-      return body.components[0].components[2].items.map(i => i.media.url);
+      const body = await resolveOutgoing(payload, {}, {
+        loadThreadsPhoto: async () => null, renderThreadsCard: async () => Buffer.from("png"),
+      });
+      return body.components[2].items.map(i => i.media.url);
     };
     assert.deepEqual(await album(payload), [image + "?signature=example"]);
     const root = { author: "root", images: ["https://fbcdn.net/root.jpg"] };
@@ -787,7 +842,7 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
       _mockThreadsMetadata = { ...domVideo, video, title: "曾昭全Chuan (@sky650226) on Threads" };
       const payload = await buildThreadsPayload(THREADS_URL);
       assert.equal(payload.videoAttachment, video || undefined);
-      assert.equal(payload.threadsCard, undefined);
+      assert.equal(payload.threadsCard?.video, video ? true : undefined);
       assert.equal(payload.viewerValidation, "threads");
       assert.ok(payload.content.includes("fzthreads.com"));
       assert.equal(payload.videoAttachmentEmbeds[0].data.description, domVideo.description);

@@ -6,7 +6,7 @@ Top-level dispatcher: [src/preview.js](../src/preview.js). Per-platform builders
 
 [extractPreviewLinks](../src/url-routing.js) 先正規化網址，同一則訊息的相同網址優先防雷。從 [preview.js](../src/preview.js) 追到 [buildSpoilerPreview](../src/spoiler-preview.js) 和 [sendPreviews](../src/discord-io.js)。整張卡都要遮住，無法建卡時只貼防雷連結。[翻譯](../src/translation-preview.js) 的防雷結果僅供點擊者查看，不得更新公開卡片。用 `npm run test:routing` 和 `npm run test:translation` 驗證混貼、降級和私密回覆。
 
-Threads 公開圖卡的「翻譯成繁體中文」會在原文連結下方加入引用。「查看原文」直接移除譯文。一般訊息編輯 `content`，有附圖的 V2 訊息只改外框內第一個 `TextDisplay` 與末尾按鈕，送回完整外框以保留兩個相簿、剩餘張數和互動數。舊訊息沒有外框，元件直接在最上層，兩種結構都由 [publicComponents](../src/utils.js) 讀取。忙碌、成功、還原、失敗四種編輯都不帶 `files` 或 `attachments`，讓 Discord 保留原附件。同一則訊息一次只接受一次操作，按鈕 ID 超過 100 字元時不建立按鈕。譯文按完整字素截斷，連結、換行、Markdown 跳脫、引言符號和張數提示合計最多 2000 字元。
+Threads 公開圖卡的「翻譯成繁體中文」會在原文連結下方加入引用。「查看原文」直接移除譯文。一般訊息編輯 `content`，有附圖的 V2 訊息只改第一個 `TextDisplay` 與末尾按鈕，送回完整元件列表以保留圖卡、相簿、影片、替代文字和剩餘張數。忙碌、成功、還原、失敗四種編輯都不帶 `files` 或 `attachments`，讓 Discord 保留原附件。同一則訊息一次只接受一次操作，按鈕 ID 超過 100 字元時不建立按鈕。譯文按完整字素截斷，連結、換行、Markdown 跳脫、引言符號和張數提示合計最多 2000 字元。
 
 公開與防雷圖卡都可能使用 `IsComponentsV2`。翻譯以外層 `Container` 的 `spoiler: true` 辨識防雷訊息。防雷圖卡把原文連結、`attachment://SPOILER_threads.png`、原圖相簿、張數提示與按鈕放在同一個防雷容器內。圖卡與每張原圖都另設 `spoiler: true`。渲染失敗保留原防雷容器。Discord 拒收附件或容器（413、40005、50035）時只重送防雷連結。防雷翻譯在只給點擊者看的回覆中再加一層防雷容器，公開訊息保持原狀。
 
@@ -18,16 +18,20 @@ Threads 的 `/share/<token>` 會由 [src/threads-url.js](../src/threads-url.js) 
 
 ### 深色圖卡
 
-[Threads 路由](../src/platforms/threads.js) 先依下表建好原預覽，再為有正式貼文網址的純文字、引用、回覆、單圖和一般多圖附上 `threadsCard`。有影片網址或影片計數、圖影混合、全景候選、登入牆、空殼與 viewer 降級都沿用原路徑。GraphQL 保留每層作者、頭像、驗證、時間、正文、圖片尺寸與互動數，引用只取一層。資料中的零與缺值分開保留，畫面只顯示正數。
+[Threads 路由](../src/platforms/threads.js) 先依下表建好原預覽，再為有正式貼文網址的純文字、引用、回覆、單圖和一般多圖附上 `threadsCard`。只有影片的貼文也附上，標記 `video: true`。圖影混合、全景候選、登入牆、空殼與 viewer 降級都沿用原路徑。GraphQL 保留每層作者、頭像、驗證、時間、正文、圖片尺寸與互動數，引用只取一層。資料中的零與缺值分開保留，畫面只顯示正數。
 
-[送出前](../src/discord-io.js) 檢查 `AttachFiles` 權限和上傳上限。[渲染器](../src/threads-card.js) 預設寬 400 CSS px，正文 17 px，輸出寬 1360 px。回覆優先保留首篇與目標，空間足夠才加直接父文。PNG 只畫頭像、作者資訊、內文、引用、回覆脈絡與互動數。公開預覽依附圖分兩種排法，兩者都停用提及，原文網址以角括號避免自動展開。
+[送出前](../src/discord-io.js) 檢查 `AttachFiles` 權限和上傳上限。[渲染器](../src/threads-card.js) 預設寬 400 CSS px，正文 17 px，輸出寬 1360 px。回覆優先保留首篇與目標，空間足夠才加直接父文。圖卡畫頭像、作者資訊、內文、引用、回覆脈絡與互動數。公開預覽依媒體分四種排法，都停用提及，原文網址以角括號避免自動展開。
 
 - 沒有附圖時送 `<原文網址>`、`threads.png` 附件和適用的翻譯按鈕。
-- 有附圖時送一則 Components V2 訊息，全部放進同一個不設強調色的 `Container`，所以沒有左側色條。PNG 去掉自己的外框，底色配合 Discord 深色主題。目標貼文自己有圖時，互動數改成照片下方的文字，借用引用或上文的照片時仍留在 PNG。原文連結下方的第一個 `MediaGallery` 只放 `attachment://threads.png`，第二個相簿放可逐張點開的 HTTPS 原圖。優先選目標貼文的相簿，沒有圖才依序找引用、直接上文與首篇，各層先看該篇再看其引用。只取一組相簿，最多顯示 `MULTI_IMAGE_PREVIEW_COUNT` 張（預設 3，上限 10）。其餘張數在相簿下方標示，接著是互動數，翻譯按鈕放最下方。
+- 目標貼文自己剛好一張照片時，照片直接畫進圖卡，送一則只有 `threads.webp` 的 Components V2 訊息。照片長寬比不在 0.7 到 2.5 之間、2 秒內下載不完或格式不合時，改用下一種排法。
+- 多張照片、借自引用或上文的照片，送一則 Components V2 訊息。原文連結下方的第一個 `MediaGallery` 只放 `attachment://threads.png`，第二個相簿放可逐張點開的 HTTPS 原圖。優先選目標貼文的相簿，沒有圖才依序找引用、直接上文與首篇，各層先看該篇再看其引用。只取一組相簿，最多顯示 `MULTI_IMAGE_PREVIEW_COUNT` 張（預設 3，上限 10）。其餘張數在相簿下方標示，翻譯按鈕放最下方。
+- 只有影片時，圖卡在上，上傳的 `video.mp4` 在下方另一個 `MediaGallery`，可直接播放。影片抓不到或圖卡畫不出來，就回到原本的播放器或 viewer 鏈，已下載的影片直接沿用。
 
-缺附件權限、超過上限、排隊過久或渲染失敗就用原預覽。公開附件被 413 或 40005 拒絕、公開 V2 元件被 50035 拒絕時，只重送一次原 embed 或相簿。網路結果不明時不重送。
+Discord 搜尋讀得到圖片的替代文字，讀不到圖裡的字。公開圖卡把內文放進替代文字，目標貼文在最前面，最多 1024 字元。防雷圖卡不放，避免內文出現在搜尋結果。防雷的影片貼文不建圖卡。V2 訊息讀回時 `attachments` 是空的，[看圖](../src/ai/vision.js)、[看影片](../src/ai/video-context.js)和[聊天上下文](../src/ai/group-context.js)都從 `MediaGallery` 取媒體與替代文字。
 
-渲染器只下載頭像，貼文原圖由 Discord 載入。頭像只接受 HTTPS 的 `cdninstagram.com`、`fbcdn.net` 或其子網域，每次轉址重新驗證。每張上限 5 MiB、1600 萬像素，只接受 JPEG、PNG 和 WebP 靜態點陣圖。解碼後重新編碼，離線 Chromium 僅讀取內嵌圖片和本機字型，禁用 Service Worker。頭像失效顯示帳號首字。設定見[環境變數](env.md)。
+缺附件權限、超過上限、排隊過久或渲染失敗就用原預覽。公開附件被 413 或 40005 拒絕、公開 V2 元件被 50035 拒絕時，只重送一次原 embed 或相簿。影片圖卡被 413 或 40005 拒絕時重送不帶影片的原預覽，被 50035 拒絕時保留影片改走 embed。網路結果不明時不重送。
+
+渲染器只下載頭像和要畫進圖卡的單張照片，相簿原圖由 Discord 載入。兩者都只接受 HTTPS 的 `cdninstagram.com`、`fbcdn.net` 或其子網域，每次轉址重新驗證。每張上限 5 MiB、1600 萬像素，只接受 JPEG、PNG 和 WebP 靜態點陣圖。解碼後重新編碼，離線 Chromium 僅讀取內嵌圖片和本機字型，禁用 Service Worker。頭像失效顯示帳號首字。設定見[環境變數](env.md)。
 
 ### 原預覽與降級順序
 

@@ -1,7 +1,6 @@
 const { ComponentType } = require("discord.js");
 const { canonicalizeThreadsPostUrl } = require("../threads-url");
 const { readCapped } = require("../video");
-const { publicComponents } = require("../utils");
 const {
   VISION_ENABLED,
   VISION_MAX_IMAGES,
@@ -90,17 +89,41 @@ function collectFromEmbeds(message) {
   return images;
 }
 
-// Public Threads cards have an inline permalink, a rendered text card and
-// a separate album, in one container (older messages have them at top level).
-// The first gallery's attachment may already have been rewritten to a signed
-// CDN URL by Discord. Identify it by position, not URL.
-function threadsGallery(message, botId) {
+function isVideoItem(item) {
+  const media = item?.media;
+  const type = media?.content_type || media?.data?.content_type;
+  return type ? type.startsWith("video/") : /\.(?:mp4|mov|webm)$/i.test((media?.url || "").split("?")[0]);
+}
+
+// Public Threads cards have an inline permalink, a rendered card and, for
+// several photos or a video, a second gallery. The first gallery's attachment
+// may already have been rewritten to a signed CDN URL by Discord. Identify it
+// by position, not URL.
+function threadsGalleries(message, botId) {
   if (!botId || message?.author?.id !== botId || message.webhookId) return null;
-  const [link, card, album] = publicComponents(message.components);
+  const [link, card, album] = message.components || [];
   if (link?.type !== ComponentType.TextDisplay ||
       !canonicalizeThreadsPostUrl(link.content?.match(/^<([^>]+)>/)?.[1]) ||
-      card?.type !== ComponentType.MediaGallery || album?.type !== ComponentType.MediaGallery) return null;
-  return album.items || [];
+      card?.type !== ComponentType.MediaGallery) return null;
+  return [card.items || [], album?.type === ComponentType.MediaGallery ? album.items || [] : null];
+}
+
+// The post's photos. A single photo is drawn into the card, so without an
+// album the card itself is the picture. A video post has none.
+function threadsGallery(message, botId) {
+  const galleries = threadsGalleries(message, botId);
+  if (!galleries) return null;
+  const [card, album] = galleries;
+  return album?.some(isVideoItem) ? null : album || card;
+}
+
+// The uploaded video below a card. Components V2 messages come back from
+// Discord with no attachments, so the gallery is the only place to find it.
+function threadsVideo(message, botId) {
+  const [card, album] = threadsGalleries(message, botId) || [];
+  const video = album?.find(isVideoItem);
+  const url = galleryUrl(video?.media?.url);
+  return url ? { url, description: card[0]?.description || null } : null;
 }
 
 function galleryUrl(value) {
@@ -278,7 +301,9 @@ module.exports = {
   resolveImageType,
   collectFromMessage,
   collectFromEmbeds,
+  threadsGalleries,
   threadsGallery,
+  threadsVideo,
   collectVisionImages,
   fetchImageData,
   loadImageCandidates,

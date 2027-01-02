@@ -138,6 +138,10 @@ function extractEmbedContext(m, maxChars = EMBED_CONTEXT_MAX_CHARS) {
       addField(field);
     }
   }
+  // A Components V2 card has no embed; its post text is the picture's alt.
+  for (const component of m?.components ?? []) {
+    for (const item of component?.items ?? []) add(item?.description);
+  }
 
   return truncateEmbedText(parts.join("｜"), maxChars);
 }

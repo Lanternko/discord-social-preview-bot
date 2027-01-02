@@ -6179,6 +6179,29 @@ const ogRaceCases = [
     }
   });
 
+  await itAsync("Threads card takes a readable photo and leaves long, wide or broken ones separate", async () => {
+    const { loadPhoto } = require("../src/threads-card");
+    const sharp = require("sharp");
+    const realFetch = global.fetch;
+    const url = "https://images.cdninstagram.com/photo";
+    try {
+      const sized = (width, height) => sharp({ create: { width, height, channels: 3, background: "red" } }).png().toBuffer();
+      for (const [width, height, expected] of [
+        [2400, 1200, { width: 1200, height: 600 }], [300, 400, { width: 300, height: 400 }],
+        [300, 900, null], [900, 300, null],
+      ]) {
+        const bytes = await sized(width, height);
+        global.fetch = async () => new Response(bytes);
+        const photo = await loadPhoto(url);
+        assert.deepEqual(photo && { width: photo.width, height: photo.height }, expected, `${width}x${height}`);
+      }
+      global.fetch = async () => new Response(null, { status: 404 });
+      assert.equal(await loadPhoto(url), null);
+    } finally {
+      global.fetch = realFetch;
+    }
+  });
+
   await itAsync("sendPreviews: 413 on a video upload resends without the video", async () => {
     const { sendPreviews } = require("../src/discord-io");
     const posts = [];

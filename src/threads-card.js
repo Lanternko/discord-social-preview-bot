@@ -13,6 +13,10 @@ const layouts = {
 };
 const MAX_BYTES = 5 * 1024 * 1024;
 const MAX_PIXELS = 16_000_000;
+// Outside this range a photo (a long screenshot, a panorama) would shrink the
+// whole card until neither it nor the text is readable. Those stay separate.
+const PHOTO_RATIO = { min: 0.7, max: 2.5 };
+const PHOTO_TIMEOUT_MS = 2000;
 
 function formatCount(value) {
   if (!Number.isSafeInteger(value) || value <= 0) return "";
@@ -44,7 +48,7 @@ function rasterType(bytes) {
   return null;
 }
 
-async function downloadImage(source, signal) {
+async function downloadRaster(source, signal, width, height) {
   let url = new URL(source);
   for (let hop = 0; hop <= 3; hop++) {
     signal.throwIfAborted();
@@ -67,13 +71,32 @@ async function downloadImage(source, signal) {
     const meta = await decoder.metadata();
     if (meta.format !== type || meta.pages > 1) throw new Error("Unsupported Threads image");
     signal.throwIfAborted();
-    const image = await decoder.autoOrient()
-      .resize(160, 160, { fit: "inside", withoutEnlargement: true })
-      .webp({ quality: 92 }).toBuffer();
+    const { data, info } = await decoder.autoOrient()
+      .resize(width, height, { fit: "inside", withoutEnlargement: true })
+      .webp({ quality: 92 }).toBuffer({ resolveWithObject: true });
     signal.throwIfAborted();
-    return "data:image/webp;base64," + image.toString("base64");
+    return {
+      src: "data:image/webp;base64," + data.toString("base64"), width: info.width, height: info.height,
+    };
   }
   throw new Error("Too many Threads image redirects");
+}
+
+async function downloadImage(source, signal) {
+  return (await downloadRaster(source, signal, 160, 160)).src;
+}
+
+// The photo drawn inside a single-photo card, or null when the caller should
+// show it in its own gallery instead.
+async function loadPhoto(source) {
+  try {
+    const photo = await downloadRaster(source, AbortSignal.timeout(PHOTO_TIMEOUT_MS), 1200, 1700);
+    const ratio = photo.width / photo.height;
+    return ratio >= PHOTO_RATIO.min && ratio <= PHOTO_RATIO.max ? photo : null;
+  } catch (error) {
+    console.log(`[threads-card] photo kept separate: ${error?.message || "unknown"}`);
+    return null;
+  }
 }
 
 function selectPosts(target) {
@@ -152,14 +175,7 @@ const verifiedIcon = `<svg class="verified" viewBox="0 0 24 24">
   <path stroke="white" fill="none" stroke-width="2.3" d="m6.7 12 3.5 3.5 7-7"/>
 </svg>`;
 
-// The same counts as Discord text, for cards whose photos sit below the PNG.
-function statsLine(post) {
-  const counts = [["❤️", post.likeCount], ["💬", post.replyCount], ["🔁", post.repostCount], ["📤", post.shareCount]];
-  return counts.map(([icon, count]) => [icon, formatCount(count)]).filter(([, count]) => count)
-    .map(pair => pair.join(" ")).join("\u3000");
-}
-
-function postHtml(post, assets, nowSec, { quoted = false, stats = true } = {}) {
+function postHtml(post, assets, nowSec, { quoted = false, photo = null } = {}) {
   const avatar = assets.get(post.avatarUrl);
   const initial = Array.from(post.author || "")[0] || "";
   const face = `<div class="avatar">${avatar ? `<img src="${avatar}">` : escapeText(initial)}</div>`;
@@ -167,11 +183,12 @@ function postHtml(post, assets, nowSec, { quoted = false, stats = true } = {}) {
   const body = `<header>${quoted ? face : ""}<strong>${escapeText(post.author)}</strong>
     ${post.verified === true ? verifiedIcon : ""}<time>${formatTime(post.takenAt, nowSec)}</time></header>
     ${post.text ? `<div class="text" dir="auto">${escapeText(post.text)}</div>` : ""}
-    ${quote}${stats ? interactions(post) : ""}`;
+    ${photo ? `<img class="photo" style="aspect-ratio:${photo.width}/${photo.height}" src="${photo.src}">` : ""}
+    ${quote}${interactions(post)}`;
   return quoted ? `<aside>${body}</aside>` : `<div class="rail">${face}</div><section>${body}</section>`;
 }
 
-function documentHtml(rows, assets, nowSec, layout, { framed, hideStats }) {
+function documentHtml(rows, assets, nowSec, layout, photo) {
   const { width, font, padding, avatar, gap } = layout;
   return `<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
@@ -181,10 +198,6 @@ function documentHtml(rows, assets, nowSec, layout, { framed, hideStats }) {
         font:${font}px/1.48 system-ui,"Noto Sans CJK TC","Noto Sans CJK SC","Noto Sans CJK JP","Noto Color Emoji",sans-serif }
       main { background:#101010; border:1px solid #262626; border-radius:16px;
         padding:14px ${padding}px 17px }
-      /* Inside a Discord container: match its dark-theme background and drop
-         our own frame, so the PNG does not read as a second box. */
-      main.framed { background:#242429; border:0; border-radius:0; padding:6px 4px 4px }
-      .framed aside { background:transparent; border-color:#3f3f46 }
       article, .skip { display:grid; grid-template-columns:${avatar}px minmax(0,1fr); gap:${gap}px }
       article:not(:last-child) { padding-bottom:19px }
       .rail { position:relative }
@@ -195,6 +208,7 @@ function documentHtml(rows, assets, nowSec, layout, { framed, hideStats }) {
       .avatar { width:${avatar}px; height:${avatar}px; border:1px solid #333; border-radius:50%; overflow:hidden; flex:none;
         background:#303030; display:grid; place-items:center; font-weight:600; margin-top:1px }
       img { display:block; width:100%; height:100%; object-fit:cover }
+      .photo { height:auto; margin-top:11px; border:1px solid #2b2b2b; border-radius:11px }
       header { display:flex; align-items:center; gap:6px; line-height:1.35 }
       strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:700 }
       .verified { width:1em; height:1em; flex:none; margin-left:-2px }
@@ -211,8 +225,8 @@ function documentHtml(rows, assets, nowSec, layout, { framed, hideStats }) {
       .stats span { display:flex; align-items:center; gap:5px }
       .stats svg { width:21px; height:21px }
       .compact article:not(:last-child) .text, .compact aside .text { -webkit-line-clamp:3 }
-    </style></head><body><main class="${framed ? "framed" : ""}">${rows.map(({ post, optional, skipped, missingRoot }) =>
-      `<article class="${optional ? "parent" : missingRoot ? "missing-root" : ""}" data-skipped="${skipped === null ? "unknown" : skipped || 0}">${postHtml(post, assets, nowSec, { stats: !hideStats || post !== rows.at(-1).post })}</article>`,
+    </style></head><body><main>${rows.map(({ post, optional, skipped, missingRoot }, index) =>
+      `<article class="${optional ? "parent" : missingRoot ? "missing-root" : ""}" data-skipped="${skipped === null ? "unknown" : skipped || 0}">${postHtml(post, assets, nowSec, { photo: index === rows.length - 1 ? photo : null })}</article>`,
     ).join("")}</main></body></html>`;
 }
 
@@ -241,12 +255,14 @@ async function captureCard(context, html, width) {
     } else if (skipped || Number.isNaN(skipped)) {
       showGap(skipped);
     }
+    // The photo is the point of its card, so it doesn't count against the text.
+    const textHeight = () => main.offsetHeight - (main.querySelector(".photo")?.offsetHeight || 0);
     // Measure with the gap row in flow before deciding if the parent fits.
-    if (parent && main.offsetHeight > maxHeight) {
+    if (parent && textHeight() > maxHeight) {
       parent.remove();
       showGap(skipped + 1);
     }
-    if (main.offsetHeight > maxHeight) main.classList.add("compact");
+    if (textHeight() > maxHeight) main.classList.add("compact");
     return Math.ceil(main.getBoundingClientRect().height);
   }, width * 1.6);
   return page.screenshot({
@@ -284,21 +300,23 @@ function releaseSlot() {
   active--;
 }
 
-async function renderPng(metadata, { preset, nowSec, signal, framed, hideStats }) {
+async function renderCard(metadata, { preset, nowSec, signal, photo }) {
   const layout = layouts[preset];
   const rows = selectPosts(metadata);
   const assets = await loadAvatars(rows, signal);
-  return withBrowserContext({
+  const png = await withBrowserContext({
     viewport: { width: layout.width, height: 800 }, deviceScaleFactor: layout.scale,
     serviceWorkers: "block", offline: true, javaScriptEnabled: false,
-  }, context => captureCard(context, documentHtml(rows, assets, nowSec, layout, { framed, hideStats }), layout.width), { signal });
+  }, context => captureCard(context, documentHtml(rows, assets, nowSec, layout, photo), layout.width), { signal });
+  // A photo makes the PNG several times larger than the same card as WebP.
+  return photo ? sharp(png).webp({ quality: 93 }).toBuffer() : png;
 }
 
 // Queue time, avatar downloads, browser startup, decode and capture share one
 // budget. Even if a renderer ignores cancellation, its late PNG is discarded.
 async function renderThreadsCard(metadata, {
   preset = "mobile400", nowSec = Math.floor(Date.now() / 1000),
-  render = renderPng, timeoutMs = CARD_TIMEOUT_MS, framed = false, hideStats = false,
+  render = renderCard, timeoutMs = CARD_TIMEOUT_MS, photo = null,
 } = {}) {
   const deadline = performance.now() + timeoutMs;
   const controller = new AbortController();
@@ -311,7 +329,7 @@ async function renderThreadsCard(metadata, {
     const aborted = new Promise(resolve => {
       signal.addEventListener("abort", () => resolve(null), { once: true });
     });
-    const png = await Promise.race([render(metadata, { preset, nowSec, signal, deadline, framed, hideStats }), aborted]);
+    const png = await Promise.race([render(metadata, { preset, nowSec, signal, deadline, photo }), aborted]);
     return performance.now() < deadline && Buffer.isBuffer(png) && png.length ? png : null;
   } catch (error) {
     if (!signal.aborted) console.warn(`[threads-card] render failed: ${error?.name || "unknown"}`);
@@ -324,5 +342,5 @@ async function renderThreadsCard(metadata, {
 }
 
 module.exports = {
-  renderThreadsCard, closeThreadsCardBrowser, formatCount, formatTime, statsLine, selectPosts, downloadImage, loadAvatars,
+  renderThreadsCard, closeThreadsCardBrowser, formatCount, formatTime, selectPosts, downloadImage, loadAvatars, loadPhoto,
 };

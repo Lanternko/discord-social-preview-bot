@@ -413,28 +413,23 @@ async function main() {
   // received with a button click and the outgoing interaction edit JSON.
   const images = Array.from({ length: 12 }, (_, i) => `https://fbcdn.net/${i}.jpg?sig=original`);
   const albumPayload = { ...threadsOut, threadsCard: {
-    canonicalUrl: threadsUrl, metadata: { ...threadsMeta, images, likeCount: 5 },
+    canonicalUrl: threadsUrl, metadata: { ...threadsMeta, images },
   } };
   const renderOptions = { renderThreadsCard: async () => Buffer.from('fixture') };
   const album = await resolveOutgoing(albumPayload, {}, renderOptions);
   assert.equal(album.flags, MessageFlags.IsComponentsV2);
   assert.equal(album.files[0].name, 'threads.png');
-  assert.equal(album.components.length, 1);
-  const preserved = album.components[0].components.slice(1, -1);
+  const preserved = album.components.slice(1, -1);
   assert.equal(preserved[0].items[0].media.url, 'attachment://threads.png');
   assert.equal(preserved[1].items[0].media.url, images[0]);
   assert.match(preserved[2].content, /還有/);
-  assert.equal(preserved[3].content, '❤️ 5');
-  // Messages sent before the shared container keep their parts at top level.
-  for (const framed of [true, false]) {
-  let received = framed ? album.components : album.components[0].components;
-  const parts = list => framed ? list[0].components : list;
+  let received = album.components;
   const target = { client: { options: Options.createDefault() } };
   function albumClick(user) {
     const click = interaction(user, 'translate', { message: { id: 'v2-album', content: '', embeds: [] } });
     click.message.flags = album.flags;
     click.message.components = new ContainerComponent({ components: received }).components;
-    click.customId = parts(received).at(-1).components[0].custom_id;
+    click.customId = received.at(-1).components[0].custom_id;
     return click;
   }
   function checkEdit(patch, action) {
@@ -442,14 +437,12 @@ async function main() {
     const wire = JSON.parse(JSON.stringify(MessagePayload.create(target, { ...patch }).resolveBody().body));
     assert.ok(!('attachments' in wire || 'content' in wire || 'embeds' in wire));
     assert.deepEqual(wire.allowed_mentions, { parse: [], replied_user: false });
-    assert.equal(wire.components[0].type, framed ? ComponentType.Container : ComponentType.TextDisplay);
-    if (framed) assert.equal(wire.components.length, 1);
-    assert.deepEqual(parts(wire.components).slice(1, -1), preserved);
-    const button = parts(wire.components).at(-1).components[0];
+    assert.deepEqual(wire.components.slice(1, -1), preserved);
+    const button = wire.components.at(-1).components[0];
     assert.equal(button.custom_id, `ttranslate:${action}:${threadsPost.id}`);
     assert.equal(button.disabled, action === 'busy');
     received = wire.components;
-    return parts(received)[0].content;
+    return received[0].content;
   }
   for (let round = 0; round < 2; round++) {
     const click = albumClick('album-reader');
@@ -479,7 +472,6 @@ async function main() {
   checkEdit(failedAlbum.events[0][1], 'busy');
   assert.equal(checkEdit(failedAlbum.events[1][1], 'translate'), `<${threadsUrl}>`);
   assert.equal(failedAlbum.events[2][1].flags, MessageFlags.Ephemeral);
-  }
 
   const { buildSpoilerPreview } = require('../src/spoiler-preview');
   const hiddenAlbum = await resolveOutgoing(await buildSpoilerPreview(threadsUrl, albumPayload), {}, renderOptions);

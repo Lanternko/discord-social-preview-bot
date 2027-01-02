@@ -72,21 +72,29 @@ function threadsEmbedText(metadata) {
   return buildReplyDescription(metadata) || escapeDiscordText(postBody(metadata));
 }
 
+function plainPosts(metadata) {
+  const { selectPosts } = require("../threads-card");
+  return selectPosts(metadata).map(({ post }) => {
+    const text = post.text || post.postText || post.description;
+    const quote = post.quotedPost;
+    return [
+      text && (post.author ? `@${post.author}\n${text}` : text),
+      quote?.text && `↳ ${quote.author ? "@" + quote.author + " " : ""}${quote.text}`,
+    ].filter(Boolean).join("\n");
+  }).filter(Boolean);
+}
+
+// Discord's search reads a picture's alt text, never its pixels. The shared
+// post goes first so a long thread can't push it past the 1024 limit.
+function threadsAltText(metadata) {
+  return trimDescription(plainPosts(metadata).reverse().join("\n\n"), 1024).toWellFormed() || undefined;
+}
+
 // What the card's description shows — the reply quoted under its ancestors —
 // and so what the translate button translates and 查看原文 restores.
 function threadsCardText(metadata, plain = false) {
   if (!metadata) return null;
-  if (plain) {
-    const { selectPosts } = require("../threads-card");
-    return selectPosts(metadata).map(({ post }) => {
-      const text = post.text || post.postText || post.description;
-      const quote = post.quotedPost;
-      return [
-        text && (post.author ? `@${post.author}\n${text}` : text),
-        quote?.text && `↳ ${quote.author ? "@" + quote.author + " " : ""}${quote.text}`,
-      ].filter(Boolean).join("\n");
-    }).filter(Boolean).join("\n\n") || null;
-  }
+  if (plain) return plainPosts(metadata).join("\n\n") || null;
   return buildReplyDescription(metadata, text => text) || postBody(metadata);
 }
 
@@ -310,15 +318,24 @@ function buildThreadsCardPayload(canonicalUrl, rawMetadata, viewerUrls) {
   return { embeds: [buildThreadsCompactEmbed(canonicalUrl, metadata)] };
 }
 
-// Attach the PNG candidate only after the legacy router has chosen its
-// fallback. Never replace a player, panorama candidate or viewer chain.
+// Attach the card candidate only after the legacy router has chosen its
+// fallback. A video-only post gets the card above its player; photos mixed
+// with a video, panorama candidates and viewer chains keep their own layout.
 function cardCandidate(url, raw, payload) {
   const canonicalUrl = canonicalizeThreadsPostUrl(url);
-  if (!THREADS_TEXT_CARD_ENABLED || !canonicalUrl || !payload.embeds ||
-      payload.panoramaImages || payload.videoAttachment || raw.video || raw.videoCount > 0 ||
+  const video = Boolean(payload.videoAttachment && !payload.embeds);
+  if (!THREADS_TEXT_CARD_ENABLED || !canonicalUrl || !(payload.embeds || video) ||
+      payload.panoramaImages || (!video && (raw.video || raw.videoCount > 0)) ||
       raw.walled || isThreadsLoginWall(raw) || isContentlessStub(raw)) return null;
 
   const text = raw.text || raw.postText || raw.description;
+  const author = raw.author || threadsAuthorFromUrl(canonicalUrl);
+  if (video) {
+    return {
+      canonicalUrl, video,
+      metadata: { ...raw, author, text, images: [], imageCount: 0, video: null, videoCount: 0 },
+    };
+  }
   // OG can point at the author's avatar. Only a real slide or a large-image
   // card identifies attached media when the DOM probe supplies no candidates.
   let images = raw.images?.length ? raw.images :
@@ -333,8 +350,7 @@ function cardCandidate(url, raw, payload) {
   return {
     canonicalUrl,
     metadata: {
-      ...raw, author: raw.author || threadsAuthorFromUrl(canonicalUrl),
-      text, images, imageCount: images.length,
+      ...raw, author, text, images, imageCount: images.length,
     },
   };
 }
@@ -393,6 +409,7 @@ module.exports = {
   buildThreadsLocalFallback,
   threadsAuthorFromUrl,
   threadsCardText,
+  threadsAltText,
   threadsPostRef,
   resetThreadsAvatarCacheForTests: () => avatarCache.clear(),
 };
