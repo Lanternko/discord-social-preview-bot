@@ -24,7 +24,7 @@ const {
 } = require("./viewer-cards");
 const { spoilerLink } = require("./spoiler-preview");
 const { threadsAltText } = require("./platforms/threads");
-const { renderThreadsCard, selectPosts, loadPhotos, cardPhoto, shrinkPhoto } = require("./threads-card");
+const { renderThreadsCard, selectPosts, loadPhotos, shrinkPhoto } = require("./threads-card");
 const { fetchVideoAttachment, uploadLimitBytes } = require("./video");
 const { findBrokenEmbedVideo } = require("./embed-video-check");
 const { fetchSpoilerImageAttachments } = require("./image-attachment");
@@ -434,7 +434,7 @@ async function resolveThreadsCard(card, base, message, options) {
   delete base.panoramaImages;
   const limit = messageUploadLimit(message);
   if (!canAttachCard(message) || !(limit > 0)) return base;
-  let images = video ? [] : threadsImages(metadata);
+  const images = video ? [] : threadsImages(metadata);
   const sliced = images.length > 0 && slices?.length === images.length;
   const loading = images.length
     ? (options.loadThreadsPhotos || loadPhotos)(images.slice(0, MAX_ALBUM_PHOTOS), { keepOriginal: sliced }) : [];
@@ -447,17 +447,16 @@ async function resolveThreadsCard(card, base, message, options) {
     if (stitched && stitched.buffer.length <= limit) return withPanorama(base, stitched);
     for (const loaded of photos) if (loaded) delete loaded.original;
   }
-  // One photo of the post's own is drawn into the card. Albums, photos borrowed
-  // from a quote or parent, and hidden posts keep their separate gallery.
-  const photo = !spoiler && !video && metadata.images?.length === 1 ? cardPhoto((await loading)[0]) : null;
+  // Every photo, even a single one, goes in the gallery below the card: Discord
+  // caps each picture at 350 css px tall, so a photo inside the card would be
+  // small, and in a gallery it opens at full size.
   const [image, photos] = await Promise.all([
-    renderThreadsCard(metadata, { render: options.renderThreadsCard, photo }), loading,
+    renderThreadsCard(metadata, { render: options.renderThreadsCard }), loading,
   ]);
-  if (photo) images = [];
   const shown = images.slice(0, MAX_ALBUM_PHOTOS);
-  const album = photo ? [] : photos.map(loaded => loaded?.data);
+  const album = photos.map(loaded => loaded?.data);
   if (!image || image.length > limit) return base;
-  const name = spoiler ? "SPOILER_threads.png" : photo ? "threads.webp" : "threads.png";
+  const name = spoiler ? "SPOILER_threads.png" : "threads.png";
   // A hidden post's words must not surface in search results.
   const alt = spoiler ? undefined : threadsAltText(metadata);
   const files = [new AttachmentBuilder(image, { name, description: alt })];
@@ -475,7 +474,7 @@ async function resolveThreadsCard(card, base, message, options) {
     files.push(new AttachmentBuilder(data, { name: photoName }));
     shown[i] = `attachment://${photoName}`;
   }
-  if (spoiler || video || photo || images.length) {
+  if (spoiler || video || images.length) {
     try {
       const rows = spoiler ? card.rows : base.components;
       return {

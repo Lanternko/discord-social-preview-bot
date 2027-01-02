@@ -6141,7 +6141,7 @@ const ogRaceCases = [
     assert.equal(result, null);
     assert.ok(signal.aborted);
     late.resolve(Buffer.from("late"));
-    assert.ok(await renderThreadsCard({}, { render, photo: {} }));
+    assert.ok(await renderThreadsCard({}, { render }));
     assert.equal(started, running.length + 1);
   });
 
@@ -6199,16 +6199,6 @@ const ogRaceCases = [
     }
   });
 
-  await itAsync("Threads cards that desktop would stretch are saved small, taller ones stay sharp", async () => {
-    const { fitDesktop } = require("../src/threads-card");
-    const sharp = require("sharp");
-    for (const [width, height, expected] of [[1360, 404, 380], [1360, 1200, 380], [1360, 1300, 1360], [1360, 1700, 1360]]) {
-      const png = await sharp({ create: { width, height, channels: 4, background: "#101010" } }).png().toBuffer();
-      const fitted = await sharp(await fitDesktop(png)).metadata();
-      assert.deepEqual([fitted.format, fitted.width], ["png", expected], `${width}x${height}`);
-    }
-  });
-
   // Needs the real browser: only a render shows how tall the text ends up.
   const chromium = require("playwright").chromium.executablePath();
   if (!require("fs").existsSync(chromium)) console.log("  - skipped Threads card height: Chromium is not installed");
@@ -6219,9 +6209,6 @@ const ogRaceCases = [
       images: [], likeCount: 128000, replyCount: 23000, repostCount: 45000, shareCount: 12000, ancestors: [] };
     const text = "這是一段用來測試換行的長文字，看看排不下的時候會怎麼處理。".repeat(20);
     const pictures = { ...post, images: ["a", "b", "c"] };
-    const src = "data:image/webp;base64," + (await sharp({
-      create: { width: 300, height: 300, channels: 3, background: "red" } }).webp().toBuffer()).toString("base64");
-    const photoHeight = 372;
     try {
       for (const [name, first] of Object.entries({
         "quoted pictures": { ...post, quotedPost: pictures },
@@ -6232,33 +6219,30 @@ const ogRaceCases = [
         const reply = { ...post, isReply: true, text };
         const metadata = { ...reply, images: ["own"], quotedPost: pictures,
           ancestors: [{ ...first, code: "a" }, { ...reply, code: "b" }, { ...reply, code: "c" }] };
-        for (const [photo, limit] of [[{ src, width: 300, height: 300 }, 360 + photoHeight], [null, 500]]) {
-          const card = await renderThreadsCard(metadata, { photo, timeoutMs: 20_000 });
-          assert.ok(card, name);
-          const { width, height } = await sharp(card).metadata();
-          assert.ok(height * 400 / width <= limit + 1, `${name}: ${Math.round(height * 400 / width)} > ${limit}`);
-        }
+        const card = await renderThreadsCard(metadata, { timeoutMs: 20_000 });
+        assert.ok(card, name);
+        // Full resolution, so Discord never has to enlarge it.
+        const { format, width, height } = await sharp(card).metadata();
+        assert.deepEqual([format, width], ["png", 1360], name);
+        assert.ok(height * 480 / width <= 501, `${name}: ${Math.round(height * 480 / width)} > 500`);
       }
     } finally {
       await closeThreadsCardBrowser();
     }
   });
 
-  await itAsync("Threads card takes a readable photo and leaves long, wide or broken ones separate", async () => {
-    const { loadPhotos, cardPhoto } = require("../src/threads-card");
+  await itAsync("Threads photos keep their shape and order, and a broken one costs no others", async () => {
+    const { loadPhotos } = require("../src/threads-card");
     const sharp = require("sharp");
     const realFetch = global.fetch;
     const url = "https://images.cdninstagram.com/photo";
     try {
       const sized = (width, height) => sharp({ create: { width, height, channels: 3, background: "red" } }).png().toBuffer();
-      for (const [width, height, expected] of [
-        [2400, 1200, { width: 2048, height: 1024 }], [300, 400, { width: 300, height: 400 }],
-        [900, 1600, { width: 900, height: 1600 }], [300, 900, null], [900, 300, null],
-      ]) {
+      for (const [width, height, expected] of [[2400, 1200, [2048, 1024]], [300, 400, [300, 400]], [300, 900, [300, 900]]]) {
         const bytes = await sized(width, height);
         global.fetch = async () => new Response(bytes);
-        const photo = cardPhoto((await loadPhotos([url]))[0]);
-        assert.deepEqual(photo && { width: photo.width, height: photo.height }, expected, `${width}x${height}`);
+        const [photo] = await loadPhotos([url]);
+        assert.deepEqual([photo.width, photo.height], expected, `${width}x${height}`);
       }
       // Album photos keep their shape and order; one bad photo does not cost the rest.
       const long = await sized(300, 900);
@@ -6273,7 +6257,6 @@ const ogRaceCases = [
       assert.ok(!("original" in (await loadPhotos([url]))[0]), "nothing else holds on to them");
       global.fetch = async () => new Response(null, { status: 404 });
       assert.deepEqual(await loadPhotos([url]), [null]);
-      assert.equal(cardPhoto(null), null);
     } finally {
       global.fetch = realFetch;
     }

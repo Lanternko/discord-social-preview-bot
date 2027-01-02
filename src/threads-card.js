@@ -8,20 +8,16 @@ const {
 } = require("./config");
 
 // Every card is laid out at one width, so the text has the same size on a phone
-// whatever the post holds.
-const WIDTH = 400;
-const SCALE = 3.4;
-// Discord desktop fits a picture into this box. A short card would be stretched
-// to the full 600 and a tall one shrunk until its text is unreadable. So the
-// short one is saved at CARD_WIDTH, its size on screen, which is softer than the
-// large file, hence the sharpening. The tall one has its text cut, see FIT_STEPS.
-const DESKTOP = { width: 600, height: 350 };
-const CARD_WIDTH = 380;
+// whatever the post holds. The file is 1360 px wide: Discord desktop shows a
+// short card at 600 css px and a phone at its full width, both from enough
+// pixels to stay sharp. A narrower file would be enlarged and look soft.
+const WIDTH = 480;
+const SCALE = 1360 / WIDTH;
 const MAX_BYTES = 5 * 1024 * 1024;
 const MAX_PIXELS = 16_000_000;
-// 500 keeps the body near 12 px on desktop. A photo already makes its card tall,
-// so the text beside it gets less.
-const MAX_TEXT_HEIGHT = { plain: 500, photo: 360 };
+// Discord desktop shows a picture at most 350 css px tall, so a taller card is
+// shrunk. 500 keeps the body near 12 px there; longer text is cut, see FIT_STEPS.
+const MAX_TEXT_HEIGHT = 500;
 // Lines kept per post until the card fits. The shared post is cut last.
 const FIT_STEPS = [
   { above: 3, quote: 3 },
@@ -33,9 +29,6 @@ const FIT_STEPS = [
   { above: 1, quote: 1, body: 1, bare: true },
   { above: 1, quote: 1, body: 1, bare: true, tight: true },
 ];
-// Outside this range a photo (a long screenshot, a panorama) would shrink the
-// whole card until neither it nor the text is readable. Those stay separate.
-const PHOTO_RATIO = { min: 0.55, max: 2 };
 // Waiting for a slot, downloading and decoding share the first limit. A stalled
 // attempt is dropped after the second so that one retry still fits.
 const PHOTO_TIMEOUT_MS = 4000;
@@ -162,7 +155,7 @@ async function downloadPhoto(source, signal, width, height, keepOriginal) {
   }
 }
 
-// A post's photos in order, each downloaded once: the card, the album and the
+// A post's photos in order, each downloaded once: the album and the
 // panorama stitch all work from this result. Threads signs its image links for a
 // few days only and Discord does not keep a copy, so a linked photo breaks
 // later. A photo that fails twice is null and the caller keeps its link. Only the
@@ -177,14 +170,6 @@ function loadPhotos(sources, { keepOriginal = false } = {}) {
       return null;
     }
   }));
-}
-
-// A photo as drawn inside the card, or null when it is missing or its shape
-// calls for a gallery of its own.
-function cardPhoto(photo) {
-  const ratio = photo ? photo.width / photo.height : 0;
-  return ratio >= PHOTO_RATIO.min && ratio <= PHOTO_RATIO.max
-    ? { src: dataUrl(photo.data), width: photo.width, height: photo.height } : null;
 }
 
 // A smaller copy for an album that is over the upload limit as a whole.
@@ -276,30 +261,30 @@ const verifiedIcon = `<svg class="verified" viewBox="0 0 24 24">
   <path stroke="white" fill="none" stroke-width="2.3" d="m6.7 12 3.5 3.5 7-7"/>
 </svg>`;
 
-function postHtml(post, assets, nowSec, { quoted = false, photo = null } = {}) {
+function postHtml(post, assets, nowSec, { quoted = false } = {}) {
   const avatar = assets.get(post.avatarUrl);
   const initial = Array.from(post.author || "")[0] || "";
   const face = `<div class="avatar">${avatar ? `<img src="${avatar}">` : escapeText(initial)}</div>`;
   const quote = !quoted && post.quotedPost ? postHtml(post.quotedPost, assets, nowSec, { quoted: true }) : "";
-  // Photos that aren't drawn here are only announced; the album sits below.
-  const count = photo ? 0 : post.images?.length || 0;
+  // Photos are only announced here. Discord shows them below, larger than
+  // they could be inside a card it caps at 350 css px tall.
+  const count = post.images?.length || 0;
   const body = `<header>${quoted ? face : ""}<strong>${escapeText(post.author)}</strong>
     ${post.verified === true ? verifiedIcon : ""}<time>${formatTime(post.takenAt, nowSec)}</time></header>
     ${post.text ? `<div class="text" dir="auto">${escapeText(post.text)}</div>` : ""}
-    ${photo ? `<img class="photo${post.text ? "" : " bare"}" style="aspect-ratio:${photo.width}/${photo.height}" src="${photo.src}">` : ""}
     ${count ? `<div class="token">${photoIcon}${count} 張圖片</div>` : ""}
     ${quote}${interactions(post)}`;
   return quoted ? `<aside>${body}</aside>` : `<div class="rail">${face}</div><section>${body}</section>`;
 }
 
-function documentHtml(rows, assets, nowSec, photo) {
+function documentHtml(rows, assets, nowSec) {
   return `<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
     <style>
       * { box-sizing:border-box }
       body { margin:0; width:${WIDTH}px; color:#f3f5f7;
         font:17px/1.48 system-ui,"Noto Sans CJK TC","Noto Sans CJK SC","Noto Sans CJK JP","Noto Color Emoji",sans-serif }
-      main { --body:${photo ? 12 : 16}; --above:5; --quote:5; background:#101010; border:1px solid #262626; border-radius:16px;
+      main { --body:16; --above:5; --quote:5; background:#101010; border:1px solid #262626; border-radius:16px;
         padding:14px 14px 17px }
       article, .skip { display:grid; grid-template-columns:36px minmax(0,1fr); gap:10px }
       article:not(:last-child) { padding-bottom:19px }
@@ -311,9 +296,6 @@ function documentHtml(rows, assets, nowSec, photo) {
       .avatar { width:36px; height:36px; border:1px solid #333; border-radius:50%; overflow:hidden; flex:none;
         background:#303030; display:grid; place-items:center; font-weight:600; margin-top:1px }
       img { display:block; width:100%; height:100%; object-fit:cover }
-      /* Spans the avatar column too, so a phone shows it at full card width. */
-      .photo { width:calc(100% + 46px); height:auto; margin:11px 0 0 -46px; border:1px solid #2b2b2b; border-radius:11px }
-      .photo.bare { margin-top:25px }
       .token { display:flex; width:fit-content; align-items:center; gap:6px; margin-top:10px; padding:4px 11px 4px 9px;
         border:1px solid #383838; border-radius:99px; color:#b8b8b8; font-size:14px; line-height:1.4 }
       header { display:flex; align-items:center; gap:6px; line-height:1.35 }
@@ -342,7 +324,7 @@ function documentHtml(rows, assets, nowSec, photo) {
       .tight article:not(:last-child) aside .text { min-width:0; flex:1; margin-top:0 }
       .tight article:not(:last-child) aside .token { margin-top:0; padding:0; border:0 }
     </style></head><body><main>${rows.map(({ post, optional, skipped, missingRoot }, index) =>
-      `<article class="${optional ? "parent" : missingRoot ? "missing-root" : ""}" data-skipped="${skipped === null ? "unknown" : skipped || 0}">${postHtml(post, assets, nowSec, { photo: index === rows.length - 1 ? photo : null })}</article>`,
+      `<article class="${optional ? "parent" : missingRoot ? "missing-root" : ""}" data-skipped="${skipped === null ? "unknown" : skipped || 0}">${postHtml(post, assets, nowSec)}</article>`,
     ).join("")}</main></body></html>`;
 }
 
@@ -352,7 +334,7 @@ async function captureCard(context, html) {
   await context.route("**/*", (route) => route.abort());
   const page = await context.newPage();
   await page.setContent(html);
-  const size = await page.evaluate(async ({ limits, steps }) => {
+  const size = await page.evaluate(async ({ maxHeight, steps }) => {
     await Promise.all([document.fonts.ready, ...Array.from(document.images, (img) => img.decode())]);
     const main = document.querySelector("main");
     const parent = main.querySelector(".parent");
@@ -370,10 +352,7 @@ async function captureCard(context, html) {
     } else if (skipped || Number.isNaN(skipped)) {
       showGap(skipped);
     }
-    // The photo is the point of its card, so it doesn't count against the text.
-    const photo = main.querySelector(".photo");
-    const maxHeight = photo ? limits.photo : limits.plain;
-    const tooTall = () => main.offsetHeight - (photo?.offsetHeight || 0) > maxHeight;
+    const tooTall = () => main.offsetHeight > maxHeight;
     // Measure with the gap row in flow before deciding if the parent fits.
     if (parent && tooTall()) {
       parent.remove();
@@ -386,36 +365,25 @@ async function captureCard(context, html) {
       main.classList.toggle("tight", Boolean(tight));
     }
     return { width: main.offsetWidth, height: Math.ceil(main.getBoundingClientRect().height) };
-  }, { limits: MAX_TEXT_HEIGHT, steps: FIT_STEPS });
+  }, { maxHeight: MAX_TEXT_HEIGHT, steps: FIT_STEPS });
   return page.screenshot({
     type: "png", omitBackground: true, clip: { x: 0, y: 0, ...size }, fullPage: true,
   });
 }
 
-// Keep a short card from being stretched on desktop. See CARD_WIDTH.
-async function fitDesktop(png) {
-  const { width, height } = await sharp(png).metadata();
-  if (Math.min(DESKTOP.width, DESKTOP.height * width / height) <= CARD_WIDTH) return png;
-  const small = await sharp(png).resize({ width: CARD_WIDTH, kernel: "lanczos3" }).png().toBuffer();
-  return sharp(small).sharpen({ sigma: 0.6, m1: 1, m2: 2 }).png().toBuffer();
-}
-
-async function renderCard(metadata, { nowSec, signal, photo }) {
+async function renderCard(metadata, { nowSec, signal }) {
   const rows = selectPosts(metadata);
   const assets = await loadAvatars(rows, signal);
-  const png = await withBrowserContext({
+  return withBrowserContext({
     viewport: { width: WIDTH, height: 800 }, deviceScaleFactor: SCALE,
     serviceWorkers: "block", offline: true, javaScriptEnabled: false,
-  }, context => captureCard(context, documentHtml(rows, assets, nowSec, photo)), { signal });
-  // A photo makes the PNG several times larger than the same card as WebP.
-  return photo ? sharp(png).webp({ quality: 93 }).toBuffer() : fitDesktop(png);
+  }, context => captureCard(context, documentHtml(rows, assets, nowSec)), { signal });
 }
 
 // Queue time, avatar downloads, browser startup, decode and capture share one
 // budget. Even if a renderer ignores cancellation, its late PNG is discarded.
 async function renderThreadsCard(metadata, {
   nowSec = Math.floor(Date.now() / 1000), render = renderCard, timeoutMs = CARD_TIMEOUT_MS,
-  photo = null,
 } = {}) {
   const deadline = performance.now() + timeoutMs;
   const controller = new AbortController();
@@ -428,7 +396,7 @@ async function renderThreadsCard(metadata, {
     const aborted = new Promise(resolve => {
       signal.addEventListener("abort", () => resolve(null), { once: true });
     });
-    const png = await Promise.race([render(metadata, { nowSec, signal, deadline, photo }), aborted]);
+    const png = await Promise.race([render(metadata, { nowSec, signal, deadline }), aborted]);
     return performance.now() < deadline && Buffer.isBuffer(png) && png.length ? png : null;
   } catch (error) {
     if (!signal.aborted) console.warn(`[threads-card] render failed: ${error?.name || "unknown"}`);
@@ -441,5 +409,5 @@ async function renderThreadsCard(metadata, {
 }
 
 module.exports = {
-  renderThreadsCard, closeThreadsCardBrowser, formatCount, formatTime, selectPosts, downloadImage, loadAvatars, loadPhotos, cardPhoto, shrinkPhoto, fitDesktop,
+  renderThreadsCard, closeThreadsCardBrowser, formatCount, formatTime, selectPosts, downloadImage, loadAvatars, loadPhotos, shrinkPhoto,
 };

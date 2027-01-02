@@ -528,22 +528,23 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
     }
   });
 
-  await it("Threads: a single photo of its own is drawn into the card", async () => {
+  await it("Threads: a single photo of its own goes in the gallery below the card", async () => {
     const { ComponentType } = require("discord.js");
     const own = "https://fbcdn.net/own.jpg";
     const options = {
       loadThreadsPhotos: async urls => urls.map(() => ({ data: Buffer.from("1234"), width: 4, height: 3 })),
-      renderThreadsCard: async (_meta, { photo }) => Buffer.from(photo ? "photo" : "plain"),
+      renderThreadsCard: async (_meta, options) => Buffer.from("photo" in options ? "photo" : "plain"),
     };
     _mockThreadsMetadata = { ...apiText, image: own, images: [own], imageCount: 1, twitterCard: "summary_large_image" };
     const payload = await buildThreadsPayload(THREADS_URL);
     const body = await resolveOutgoing(payload, {}, options);
-    assert.equal(body.files[0].name, "threads.webp");
-    assert.equal(body.files[0].attachment.toString(), "photo");
+    assert.deepEqual(body.files.map(f => f.name), ["threads.png", "photo1.webp"]);
+    assert.equal(body.files[0].attachment.toString(), "plain");
     const parts = body.components.map(c => c.toJSON?.() ?? c);
-    assert.deepEqual(parts.map(c => c.type), [ComponentType.TextDisplay, ComponentType.MediaGallery]);
-    assert.equal(parts[1].items[0].media.url, "attachment://threads.webp");
+    assert.deepEqual(parts.map(c => c.type), [ComponentType.TextDisplay, ComponentType.MediaGallery, ComponentType.MediaGallery]);
+    assert.equal(parts[1].items[0].media.url, "attachment://threads.png");
     assert.ok(parts[1].items[0].description.includes(apiText.postText));
+    assert.equal(parts[2].items[0].media.url, "attachment://photo1.webp");
     // Albums, and a photo that belongs to a quoted post, stay separate.
     _mockThreadsMetadata = { ..._mockThreadsMetadata, images: [own, own + "?2"], imageCount: 2 };
     assert.equal((await resolveOutgoing(await buildThreadsPayload(THREADS_URL), {}, options)).components.length, 3);
@@ -578,7 +579,7 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
       return [Boolean(payload.panoramaImages), body.files.map(f => f.name), requests.length];
     };
     try {
-      assert.deepEqual(await send(["/wide"]), [false, ["threads.webp"], 1]);
+      assert.deepEqual(await send(["/wide"]), [false, ["threads.png", "photo1.webp"], 1]);
       assert.deepEqual(await send(["/tall"]), [false, ["threads.png", "photo1.webp"], 1], "a long screenshot");
       busy = true;
       assert.deepEqual(await send(["/tall"]), [false, ["threads.png", "photo1.webp"], 2], "one retry");

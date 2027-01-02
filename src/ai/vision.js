@@ -122,13 +122,11 @@ function ownCardText(message, botId = message?.client?.user?.id) {
   return null;
 }
 
-// The post's photos. A single photo is drawn into the card, so without an
-// album the card itself is the picture. A video post has none.
+// The post's photos, even a single one, sit in the gallery below the card. A
+// video post has none, and the card picture is never one of them.
 function threadsGallery(message, botId) {
-  const galleries = threadsGalleries(message, botId);
-  if (!galleries) return null;
-  const [card, album] = galleries;
-  return album?.some(isVideoItem) ? null : album || card;
+  const album = threadsGalleries(message, botId)?.[1];
+  return album && !album.some(isVideoItem) ? album : null;
 }
 
 // The uploaded video below a card. Components V2 messages come back from
