@@ -30,7 +30,7 @@
 | `SUPPRESS_ORIGINAL_EMBEDS` | `true` | Needs Manage Messages permission |
 | `REPLY_MODE` | `reply` | `reply` or `send` |
 | `THREADS_TEXT_CARD_ENABLED` | `true` | Threads 文字、回覆、引用、圖片與影片貼文使用深色圖卡（PNG，畫進單張照片時為 WebP）。設為 `false` 保留原 embed 和相簿 |
-| `THREADS_TEXT_CARD_TIMEOUT_MS` | `5000` | 每張圖卡共用的期限，包含等待名額、下載頭像、瀏覽器啟動、排版與截圖。逾時沿用原預覽。貼文照片另有固定 4 秒期限，單張照片會先下載完才開始計圖卡期限 |
+| `THREADS_TEXT_CARD_TIMEOUT_MS` | `5000` | 每張圖卡共用的期限，包含等待名額、下載頭像、瀏覽器啟動、排版與截圖。逾時沿用原預覽。貼文照片另有固定 4 秒期限。單張照片與全景候選會先下載完才開始計圖卡期限，其餘與圖卡同時進行 |
 | `THREADS_TEXT_CARD_MAX_CONCURRENT` | `2` | 同時渲染上限。最多再排隊兩倍的數量，額滿直接沿用原預覽 |
 | `THREADS_GRAPHQL_ENABLED` | `true` | Threads metadata 走 Meta 自家 GraphQL 的快路徑（見 `src/threads-graphql.js`）。設 `false` 就整條關掉、只用 Playwright probe |
 | `THREADS_GRAPHQL_DOC_ID` | `7448594591874178` | GraphQL persisted query id。**Meta 會不定期換掉**，換掉後每次呼叫都回 `The GraphQL document with ID ... was not found.`，會無聲退回 probe（慢、且有 DOM 競態）。log 出現 `[threads-gql] api error` 連續刷就是該更新這個值 |
@@ -45,7 +45,7 @@
 | `THREADS_PROBE_NODE`、`THREADS_PROBE_SCRIPT` | 目前 Node、內建解析器 | 自訂執行檔或腳本時保留子程序模式 |
 | `THREADS_METADATA_CACHE_TTL_MS` | `600000` | 10 min Threads metadata cache |
 | `EMBED_CHECK_DELAY_MS` | `5000` | Wait before checking if URL embed unfurled |
-| `MULTI_IMAGE_PREVIEW_COUNT` | `3` | Threads 退回一般 embed 時，多圖 carousel 顯示前 N 張（圖卡相簿固定最多 10 張，不受此值影響）。被截斷時最後一個 embed 的 description 追加 `... 還有 N 張` 提示。clamp 上限 10（Discord 硬上限） |
+| `MULTI_IMAGE_PREVIEW_COUNT` | `3` | Threads 退回一般 embed 時，多圖 carousel 顯示前 N 張（圖卡相簿固定最多 9 張，不受此值影響）。被截斷時最後一個 embed 的 description 追加 `... 還有 N 張` 提示。clamp 上限 10（Discord 硬上限） |
 | `PLAYWRIGHT_GOTO_TIMEOUT_MS` | `8000` | Inside threads-probe |
 | `PLAYWRIGHT_META_WAIT_TIMEOUT_MS` | `1500` | Inside threads-probe |
 | `PLAYWRIGHT_MEDIA_WAIT_TIMEOUT_MS` | `2500` | 第一次讀不到媒體時，最多再輪詢多久等 `<video>` 掛上。Threads 的 video 元素比 DOMContentLoaded 晚 ~0.3–1.5s，且**不吐 og:video**，DOM 是唯一來源。純圖貼文最多多花這麼久 |

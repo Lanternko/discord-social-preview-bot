@@ -108,6 +108,20 @@ function threadsGalleries(message, botId) {
   return [card.items || [], album?.type === ComponentType.MediaGallery ? album.items || [] : null];
 }
 
+// The post text of one of our own public Threads cards, kept as the picture's
+// alt. A card without photos is a plain message with the picture attached.
+// Anyone can name a file threads.png, so the author and the link count too.
+function ownCardText(message, botId = message?.client?.user?.id) {
+  const galleries = threadsGalleries(message, botId);
+  if (galleries) return galleries[0].find(item => !item?.spoiler)?.description || null;
+  if (!botId || message?.author?.id !== botId || message.webhookId ||
+      !canonicalizeThreadsPostUrl(message.content?.match(/^<([^>]+)>/)?.[1])) return null;
+  for (const file of message.attachments?.values?.() ?? []) {
+    if (file.name === "threads.png") return file.description || null;
+  }
+  return null;
+}
+
 // The post's photos. A single photo is drawn into the card, so without an
 // album the card itself is the picture. A video post has none.
 function threadsGallery(message, botId) {
@@ -304,6 +318,7 @@ module.exports = {
   threadsGalleries,
   threadsGallery,
   threadsVideo,
+  ownCardText,
   collectVisionImages,
   fetchImageData,
   loadImageCandidates,

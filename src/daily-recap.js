@@ -6,9 +6,9 @@ const { ChannelType } = require("discord.js");
 const {
   EMBED_CONTEXT_MAX_CHARS,
   extractEmbedContext,
-  threadsCardText,
   formatGroupMessage,
 } = require("./ai/group-context");
+const { ownCardText } = require("./ai/vision");
 const { humanReactionCount } = require("./utils");
 
 const MAX_FETCH_PER_CHANNEL = 200;
@@ -128,14 +128,14 @@ function isBotLinkPreview(m) {
 
 function buildMessagePreview(m, embedBudget) {
   // A card's own content is only the link. Its text says what was shared.
-  if (m.content && !threadsCardText(m)) {
+  if (m.content && !ownCardText(m)) {
     return m.content.length > 60 ? sliceChars(m.content, 60) + "…" : m.content;
   }
   if (m.stickers?.size > 0) {
     const names = m.stickers.map((s) => s.name).join("、");
     return `（貼圖：${names}）`;
   }
-  if (m.attachments?.size > 0 && !threadsCardText(m)) return "（圖片/附件）";
+  if (m.attachments?.size > 0 && !ownCardText(m)) return "（圖片/附件）";
   const embedText = consumeRecapEmbedContext(m, embedBudget);
   if (embedText) return `（連結預覽：${embedText}）`;
   return "（嵌入/連結）";

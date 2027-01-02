@@ -24,11 +24,11 @@ const {
 } = require("./viewer-cards");
 const { spoilerLink } = require("./spoiler-preview");
 const { threadsAltText } = require("./platforms/threads");
-const { renderThreadsCard, selectPosts, loadPhoto, loadAlbum, shrinkPhoto } = require("./threads-card");
+const { renderThreadsCard, selectPosts, loadPhotos, cardPhoto, shrinkPhoto } = require("./threads-card");
 const { fetchVideoAttachment, uploadLimitBytes } = require("./video");
 const { findBrokenEmbedVideo } = require("./embed-video-check");
 const { fetchSpoilerImageAttachments } = require("./image-attachment");
-const { fetchPanoramaAttachment } = require("./panorama");
+const { fetchPanoramaAttachment, stitchDownloaded } = require("./panorama");
 const { trimDescription } = require("./utils");
 const { t } = require("./system-text");
 
@@ -356,8 +356,10 @@ async function resolvePanorama(base, message, options = {}) {
   const fetchAttachment =
     options.fetchPanoramaAttachment || fetchPanoramaAttachment;
   const attachment = await fetchAttachment(urls, message.guild);
-  if (!attachment) return base;
+  return attachment ? withPanorama(base, attachment) : base;
+}
 
+function withPanorama(base, attachment) {
   base.embeds = [
     EmbedBuilder.from(base.embeds[0]).setImage(
       `attachment://${attachment.name}`,
@@ -422,20 +424,35 @@ function threadsComponents({ url, name, alt, video, shown, more, rows, spoiler }
   return spoiler ? [container.setSpoiler(true).toJSON()] : container.toJSON().components;
 }
 
+function messageUploadLimit(message) {
+  return Math.min(uploadLimitBytes(message.guild), message.attachmentSizeLimit ?? Infinity);
+}
+
 async function resolveThreadsCard(card, base, message, options) {
   const { canonicalUrl, metadata, spoiler = false, video = false } = card;
-  const limit = Math.min(uploadLimitBytes(message.guild), message.attachmentSizeLimit ?? Infinity);
+  const slices = base.panoramaImages;
+  delete base.panoramaImages;
+  const limit = messageUploadLimit(message);
   if (!canAttachCard(message) || !(limit > 0)) return base;
+  let images = video ? [] : threadsImages(metadata);
+  const loading = images.length
+    ? (options.loadThreadsPhotos || loadPhotos)(images.slice(0, MAX_ALBUM_PHOTOS)) : [];
+  // Slices of one wide picture go out stitched. Any other album gets its card.
+  if (slices?.length === images.length) {
+    const photos = await loading;
+    const stitched = photos.every(Boolean) &&
+      await (options.stitchDownloaded || stitchDownloaded)(photos.map(photo => photo.original), message.guild);
+    if (stitched) return withPanorama(base, stitched);
+  }
   // One photo of the post's own is drawn into the card. Albums, photos borrowed
   // from a quote or parent, and hidden posts keep their separate gallery.
-  const photo = !spoiler && metadata.images?.length === 1
-    ? await (options.loadThreadsPhoto || loadPhoto)(metadata.images[0]) : null;
-  const images = photo || video ? [] : threadsImages(metadata);
-  const shown = images.slice(0, MAX_ALBUM_PHOTOS);
-  let [image, album] = await Promise.all([
-    renderThreadsCard(metadata, { render: options.renderThreadsCard, photo }),
-    shown.length ? (options.loadThreadsAlbum || loadAlbum)(shown) : [],
+  const photo = !spoiler && !video && metadata.images?.length === 1 ? cardPhoto((await loading)[0]) : null;
+  const [image, photos] = await Promise.all([
+    renderThreadsCard(metadata, { render: options.renderThreadsCard, photo }), loading,
   ]);
+  if (photo) images = [];
+  const shown = images.slice(0, MAX_ALBUM_PHOTOS);
+  const album = photo ? [] : photos.map(loaded => loaded?.data);
   if (!image || image.length > limit) return base;
   const name = spoiler ? "SPOILER_threads.png" : photo ? "threads.webp" : "threads.png";
   // A hidden post's words must not surface in search results.
@@ -445,7 +462,8 @@ async function resolveThreadsCard(card, base, message, options) {
   // to download, or no longer fits, stays a link in the same position.
   let used = image.length;
   if (album.reduce((sum, data) => sum + (data?.length || 0), used) > limit) {
-    album = await Promise.all(album.map(data => data && shrinkPhoto(data)));
+    // One at a time: each holds a decoded photo.
+    for (const [i, data] of album.entries()) if (data) album[i] = await shrinkPhoto(data);
   }
   for (const [i, data] of album.entries()) {
     if (!data || used + data.length > limit) continue;
@@ -483,7 +501,9 @@ async function resolveThreadsVideo(card, base, message, options) {
     fetchVideo(base.videoAttachment, message.guild),
     resolveThreadsCard(card, base, message, options),
   ]);
-  if (!video || body === base) {
+  // Together they must fit one upload. The player matters more than the card.
+  const size = video && body.files ? video.buffer.length + body.files[0].attachment.length : 0;
+  if (!video || body === base || size > messageUploadLimit(message)) {
     return resolveOutgoing(base, message, { ...options, fetchVideoAttachment: async () => video });
   }
   body.files.push(new AttachmentBuilder(video.buffer, { name: THREADS_VIDEO_NAME }));
@@ -492,11 +512,6 @@ async function resolveThreadsVideo(card, base, message, options) {
 
 async function resolveOutgoing(payload, message, options = {}) {
   const { threadsCard, ...base } = payload;
-  // Slices of one wide picture go out stitched. Any other album gets its card.
-  if (threadsCard && base.panoramaImages) {
-    const stitched = await resolvePanorama(base, message, options);
-    if (stitched.files) return stitched;
-  }
   if (threadsCard?.video) return resolveThreadsVideo(threadsCard, base, message, options);
   if (threadsCard) return resolveThreadsCard(threadsCard, base, message, options);
   if (base.spoilerImages)

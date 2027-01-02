@@ -4678,12 +4678,14 @@ function recapMsg({
   stickers = [],
   embeds = [],
   bot = false,
+  authorId = `id-${author}`,
 }) {
   return {
     id,
+    client: { user: { id: "id-小翔" } },
     channelId: ch,
     channel: { id: ch, name: chName },
-    author: { id: `id-${author}`, bot, username: author },
+    author: { id: authorId, bot, username: author },
     member: { displayName: author },
     content,
     createdTimestamp: ts,
@@ -4721,10 +4723,14 @@ it("buildMessagePreview: a Threads card shows its post text, hidden cards never 
   const card = (name, over) => ({ ...recapMsg({ ...post, ...over }), attachments: recapColl([{ name, description: "@a\n貼文內容" }]) });
   assert.equal(buildMessagePreview(card("threads.png")), "（連結預覽：@a 貼文內容）");
   assert.equal(extractEmbedContext(card("SPOILER_threads.png")), "");
-  assert.equal(extractEmbedContext(card("threads.png", { bot: false })), "", "a member's own file is not a card");
-  const gallery = spoiler => ({ components: [{ items: [{ spoiler, description: "貼文內容" }] }] });
+  assert.equal(extractEmbedContext(card("threads.png", { authorId: "someone" })), "", "another author's file is not a card");
+  assert.equal(extractEmbedContext(card("threads.png", { content: "看圖" })), "");
+  const gallery = (spoiler, over) => ({ ...recapMsg({ ...post, content: "", ...over }), components: [
+    { type: 10, content: post.content }, { type: 12, items: [{ spoiler, description: "貼文內容" }] },
+  ] });
   assert.equal(extractEmbedContext(gallery(false)), "貼文內容");
   assert.equal(extractEmbedContext(gallery(true)), "");
+  assert.equal(extractEmbedContext(gallery(false, { authorId: "someone" })), "", "another bot's album is not a card");
 });
 
 it("buildMessagePreview: rich embed uses its text instead of a placeholder", () => {
@@ -6204,39 +6210,41 @@ const ogRaceCases = [
   });
 
   await itAsync("Threads card takes a readable photo and leaves long, wide or broken ones separate", async () => {
-    const { loadPhoto, loadAlbum } = require("../src/threads-card");
+    const { loadPhotos, cardPhoto } = require("../src/threads-card");
     const sharp = require("sharp");
     const realFetch = global.fetch;
     const url = "https://images.cdninstagram.com/photo";
     try {
       const sized = (width, height) => sharp({ create: { width, height, channels: 3, background: "red" } }).png().toBuffer();
       for (const [width, height, expected] of [
-        [2400, 1200, { width: 1300, height: 650 }], [300, 400, { width: 300, height: 400 }],
+        [2400, 1200, { width: 2048, height: 1024 }], [300, 400, { width: 300, height: 400 }],
         [900, 1600, { width: 900, height: 1600 }], [300, 900, null], [900, 300, null],
       ]) {
         const bytes = await sized(width, height);
         global.fetch = async () => new Response(bytes);
-        const photo = await loadPhoto(url);
+        const photo = cardPhoto((await loadPhotos([url]))[0]);
         assert.deepEqual(photo && { width: photo.width, height: photo.height }, expected, `${width}x${height}`);
       }
       // Album photos keep their shape and order; one bad photo does not cost the rest.
       const long = await sized(300, 900);
       global.fetch = async (src) => src.pathname === "/bad" ? new Response(null, { status: 404 }) : new Response(long);
-      const [first, bad, last] = await loadAlbum([url, "https://images.cdninstagram.com/bad", url]);
+      const [first, bad, last] = await loadPhotos([url, "https://images.cdninstagram.com/bad", url]);
       assert.equal(bad, null);
       for (const photo of [first, last]) {
-        const { format, width, height } = await sharp(photo).metadata();
+        const { format, width, height } = await sharp(photo.data).metadata();
         assert.deepEqual([format, width, height], ["webp", 300, 900]);
+        assert.ok(photo.original.equals(long), "the untouched bytes stay available for stitching");
       }
       global.fetch = async () => new Response(null, { status: 404 });
-      assert.equal(await loadPhoto(url), null);
+      assert.deepEqual(await loadPhotos([url]), [null]);
+      assert.equal(cardPhoto(null), null);
     } finally {
       global.fetch = realFetch;
     }
   });
 
   await itAsync("Threads photos retry once and share one download limit across posts", async () => {
-    const { loadPhoto, loadAlbum } = require("../src/threads-card");
+    const { loadPhotos } = require("../src/threads-card");
     const sharp = require("sharp");
     const realFetch = global.fetch;
     const host = "https://images.cdninstagram.com/";
@@ -6248,9 +6256,8 @@ const ogRaceCases = [
         calls.set(url.pathname, n);
         return n === 1 ? new Response(null, { status: 503 }) : new Response(bytes);
       };
-      assert.ok(await loadPhoto(host + "single"));
-      assert.ok((await loadAlbum([host + "a", host + "b"])).every(Buffer.isBuffer));
-      assert.deepEqual([...calls.values()], [2, 2, 2]);
+      assert.ok((await loadPhotos([host + "a", host + "b"])).every(Boolean));
+      assert.deepEqual([...calls.values()], [2, 2]);
 
       let active = 0, peak = 0;
       global.fetch = async () => {
@@ -6259,8 +6266,8 @@ const ogRaceCases = [
         active--;
         return new Response(bytes);
       };
-      const albums = await Promise.all(Array.from({ length: 3 }, () => loadAlbum(Array(9).fill(host + "x"))));
-      assert.ok(albums.flat().every(Buffer.isBuffer));
+      const albums = await Promise.all(Array.from({ length: 3 }, () => loadPhotos(Array(9).fill(host + "x"))));
+      assert.ok(albums.flat().every(Boolean));
       assert.ok(peak <= 6, `peak ${peak}`);
     } finally {
       global.fetch = realFetch;

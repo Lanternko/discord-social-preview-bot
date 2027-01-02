@@ -1684,7 +1684,7 @@ async function main() {
     const clip = "https://cdn.discordapp.com/attachments/1/3/video.mp4?ex=1";
     const single = { ...post, components: [link, gallery({ ...item(drawn), description: "@user\n貼文內容" })] };
     assert.deepEqual(collectVisionImages(ask, single).map(i => i.url), [drawn]);
-    assert.match(require("../src/ai/group-context").extractEmbedContext(single), /貼文內容/);
+    assert.match(require("../src/ai/group-context").extractEmbedContext({ ...single, client: ask.client }), /貼文內容/);
     const video = { ...single, components: [...single.components, gallery(item(clip))] };
     assert.deepEqual(collectVisionImages(ask, video), []);
     assert.deepEqual(require("../src/ai/vision").threadsVideo(video, "bot"), { url: clip, description: "@user\n貼文內容" });

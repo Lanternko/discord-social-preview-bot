@@ -417,7 +417,7 @@ async function main() {
   } };
   const renderOptions = {
     renderThreadsCard: async () => Buffer.from('fixture'),
-    loadThreadsAlbum: async urls => urls.map((_, i) => i ? Buffer.from('photo') : null),
+    loadThreadsPhotos: async urls => urls.map((_, i) => i ? { data: Buffer.from('photo') } : null),
   };
   const album = await resolveOutgoing(albumPayload, {}, renderOptions);
   assert.equal(album.flags, MessageFlags.IsComponentsV2);

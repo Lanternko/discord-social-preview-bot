@@ -169,7 +169,7 @@ async function main() {
     let renders = 0;
     const post = async body => { sent.push(body); if (sent.length === 1) throw failure; return {}; };
     await sendPreviews({ ...message, channel: { send: post }, reply: post }, [threads], {
-      loadThreadsAlbum: async urls => urls.map((_, i) => i ? null : Buffer.from("photo")),
+      loadThreadsPhotos: async urls => urls.map((_, i) => i ? null : { data: Buffer.from("photo") }),
       renderThreadsCard: async () => { renders++; return Buffer.from("png"); },
     });
     assert.equal(renders, 1);

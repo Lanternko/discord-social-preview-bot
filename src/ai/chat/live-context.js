@@ -2,7 +2,7 @@ const memoryPrefs = require("../../memory-preferences");
 const { getProvenance } = require("../../message-provenance");
 const { trimDescription } = require("../../utils");
 const { sentReplies } = require("../memory");
-const { threadsGalleries } = require("../vision");
+const { ownCardText, threadsGalleries } = require("../vision");
 
 const LIVE_WINDOW_MS = 10 * 60_000;
 const MAX_RANKING_REPLIES = 256;
@@ -51,8 +51,10 @@ function createLiveReader({ guildId, channelId, botId }) {
     }
     // Other bot posts can only contribute external preview data, never
     // their free text. A failed/deleted reference is not proof of consent.
-    const gallery = direct && threadsGalleries(m, botId);
-    if (!m.embeds?.length && !(direct && m.attachments?.size) && !gallery) return null;
+    // A Threads card counts when its post text is readable. Replying to one
+    // also works without that text, since the photos can be looked at.
+    const card = ownCardText(m, botId) || (direct && threadsGalleries(m, botId));
+    if (!m.embeds?.length && !(direct && m.attachments?.size) && !card) return null;
     const refId = m.reference?.messageId;
     if (m.reference?.channelId && m.reference.channelId !== channelId) return null;
     let source = messages?.get?.(refId) || m.channel?.messages?.cache?.get?.(refId);
@@ -63,7 +65,7 @@ function createLiveReader({ guildId, channelId, botId }) {
         return null;
       }
     }
-    if (gallery && (!source || source.id !== refId || !source.author?.id)) return null;
+    if (card && (!source || source.id !== refId || !source.author?.id)) return null;
     if (source && (source.author?.bot || source.system || source.webhookId ||
         (source.guildId && source.guildId !== guildId) || source.channelId !== channelId ||
         !memoryPrefs.canUseMessage(source, guildId))) return null;

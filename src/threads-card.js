@@ -29,6 +29,8 @@ const FIT_STEPS = [
   { above: 2, quote: 2, body: 10, bare: true },
   { above: 1, quote: 2, body: 6, bare: true },
   { above: 1, quote: 1, body: 3, bare: true },
+  { above: 1, quote: 1, body: 2, bare: true },
+  { above: 1, quote: 1, body: 1, bare: true },
 ];
 // Outside this range a photo (a long screenshot, a panorama) would shrink the
 // whole card until neither it nor the text is readable. Those stay separate.
@@ -134,7 +136,7 @@ async function downloadRaster(source, signal, width, height) {
       .resize(width, height, { fit: "inside", withoutEnlargement: true })
       .webp({ quality: 92 }).toBuffer({ resolveWithObject: true });
     signal.throwIfAborted();
-    return { data, width: info.width, height: info.height };
+    return { data, width: info.width, height: info.height, original: bytes };
   }
   throw new Error("Too many Threads image redirects");
 }
@@ -159,32 +161,28 @@ async function downloadPhoto(source, signal, width, height) {
   }
 }
 
-// The photo drawn inside a single-photo card, or null when the caller should
-// show it in its own gallery instead.
-async function loadPhoto(source) {
-  try {
-    const { data, width, height } = await downloadPhoto(source, AbortSignal.timeout(PHOTO_TIMEOUT_MS), 1300, 1900);
-    const ratio = width / height;
-    return ratio >= PHOTO_RATIO.min && ratio <= PHOTO_RATIO.max ? { src: dataUrl(data), width, height } : null;
-  } catch (error) {
-    console.log(`[threads-card] photo kept separate: ${error?.message || "unknown"}`);
-    return null;
-  }
-}
-
-// Album photos as uploadable WebP buffers, in order. Threads signs its image
-// links for a few days only and Discord does not keep a copy, so a linked photo
-// breaks later. A photo that fails twice is null and the caller keeps its link.
-function loadAlbum(sources) {
+// A post's photos in order, each downloaded once: the card, the album and the
+// panorama stitch all work from this result. Threads signs its image links for a
+// few days only and Discord does not keep a copy, so a linked photo breaks
+// later. A photo that fails twice is null and the caller keeps its link.
+function loadPhotos(sources) {
   const signal = AbortSignal.timeout(PHOTO_TIMEOUT_MS);
   return Promise.all(sources.map(async (source) => {
     try {
-      return (await downloadPhoto(source, signal, 2048, 2048)).data;
+      return await downloadPhoto(source, signal, 2048, 2048);
     } catch (error) {
-      console.log(`[threads-card] album photo stays linked: ${error?.message || "unknown"}`);
+      console.log(`[threads-card] photo stays linked: ${error?.message || "unknown"}`);
       return null;
     }
   }));
+}
+
+// A photo as drawn inside the card, or null when it is missing or its shape
+// calls for a gallery of its own.
+function cardPhoto(photo) {
+  const ratio = photo ? photo.width / photo.height : 0;
+  return ratio >= PHOTO_RATIO.min && ratio <= PHOTO_RATIO.max
+    ? { src: dataUrl(photo.data), width: photo.width, height: photo.height } : null;
 }
 
 // A smaller copy for an album that is over the upload limit as a whole.
@@ -330,7 +328,10 @@ function documentHtml(rows, assets, nowSec, photo) {
       .stats { display:flex; align-items:center; gap:17px;
         margin-top:14px; color:#ccc; font-size:13.5px; line-height:1.2; flex-wrap:wrap; row-gap:4px }
       .stats span { display:flex; align-items:center; gap:5px }
-      .bare-context article:not(:last-child) :is(aside, .stats, .token), .bare-context aside :is(.stats, .token) { display:none }
+      /* A post without words keeps its quote or photo count, or nothing would be left of it. */
+      .bare-context :is(article:not(:last-child), aside) .stats,
+      .bare-context article:not(:last-child) .text ~ :is(aside, .token),
+      .bare-context aside .text ~ .token { display:none }
     </style></head><body><main>${rows.map(({ post, optional, skipped, missingRoot }, index) =>
       `<article class="${optional ? "parent" : missingRoot ? "missing-root" : ""}" data-skipped="${skipped === null ? "unknown" : skipped || 0}">${postHtml(post, assets, nowSec, { photo: index === rows.length - 1 ? photo : null })}</article>`,
     ).join("")}</main></body></html>`;
@@ -430,5 +431,5 @@ async function renderThreadsCard(metadata, {
 }
 
 module.exports = {
-  renderThreadsCard, closeThreadsCardBrowser, formatCount, formatTime, selectPosts, downloadImage, loadAvatars, loadPhoto, loadAlbum, shrinkPhoto, fitDesktop,
+  renderThreadsCard, closeThreadsCardBrowser, formatCount, formatTime, selectPosts, downloadImage, loadAvatars, loadPhotos, cardPhoto, shrinkPhoto, fitDesktop,
 };
