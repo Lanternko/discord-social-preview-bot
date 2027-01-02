@@ -79,28 +79,43 @@ async function downloadRaster(source, signal, width, height) {
       .resize(width, height, { fit: "inside", withoutEnlargement: true })
       .webp({ quality: 92 }).toBuffer({ resolveWithObject: true });
     signal.throwIfAborted();
-    return {
-      src: "data:image/webp;base64," + data.toString("base64"), width: info.width, height: info.height,
-    };
+    return { data, width: info.width, height: info.height };
   }
   throw new Error("Too many Threads image redirects");
 }
 
+const dataUrl = (data) => "data:image/webp;base64," + data.toString("base64");
+
 async function downloadImage(source, signal) {
-  return (await downloadRaster(source, signal, 160, 160)).src;
+  return dataUrl((await downloadRaster(source, signal, 160, 160)).data);
 }
 
 // The photo drawn inside a single-photo card, or null when the caller should
 // show it in its own gallery instead.
 async function loadPhoto(source) {
   try {
-    const photo = await downloadRaster(source, AbortSignal.timeout(PHOTO_TIMEOUT_MS), 1200, 1700);
-    const ratio = photo.width / photo.height;
-    return ratio >= PHOTO_RATIO.min && ratio <= PHOTO_RATIO.max ? photo : null;
+    const { data, width, height } = await downloadRaster(source, AbortSignal.timeout(PHOTO_TIMEOUT_MS), 1200, 1700);
+    const ratio = width / height;
+    return ratio >= PHOTO_RATIO.min && ratio <= PHOTO_RATIO.max ? { src: dataUrl(data), width, height } : null;
   } catch (error) {
     console.log(`[threads-card] photo kept separate: ${error?.message || "unknown"}`);
     return null;
   }
+}
+
+// Album photos as uploadable WebP buffers, in order. Threads signs its image
+// links for a few days only and Discord does not keep a copy, so a linked photo
+// breaks later. A photo that fails is null and the caller keeps its link.
+function loadAlbum(sources) {
+  const signal = AbortSignal.timeout(PHOTO_TIMEOUT_MS);
+  return Promise.all(sources.map(async (source) => {
+    try {
+      return (await downloadRaster(source, signal, 2048, 2048)).data;
+    } catch (error) {
+      console.log(`[threads-card] album photo stays linked: ${error?.message || "unknown"}`);
+      return null;
+    }
+  }));
 }
 
 function selectPosts(target) {
@@ -345,5 +360,5 @@ async function renderThreadsCard(metadata, {
 }
 
 module.exports = {
-  renderThreadsCard, closeThreadsCardBrowser, formatCount, formatTime, selectPosts, downloadImage, loadAvatars, loadPhoto,
+  renderThreadsCard, closeThreadsCardBrowser, formatCount, formatTime, selectPosts, downloadImage, loadAvatars, loadPhoto, loadAlbum,
 };

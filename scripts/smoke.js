@@ -6184,7 +6184,7 @@ const ogRaceCases = [
   });
 
   await itAsync("Threads card takes a readable photo and leaves long, wide or broken ones separate", async () => {
-    const { loadPhoto } = require("../src/threads-card");
+    const { loadPhoto, loadAlbum } = require("../src/threads-card");
     const sharp = require("sharp");
     const realFetch = global.fetch;
     const url = "https://images.cdninstagram.com/photo";
@@ -6198,6 +6198,15 @@ const ogRaceCases = [
         global.fetch = async () => new Response(bytes);
         const photo = await loadPhoto(url);
         assert.deepEqual(photo && { width: photo.width, height: photo.height }, expected, `${width}x${height}`);
+      }
+      // Album photos keep their shape and order; one bad photo does not cost the rest.
+      const long = await sized(300, 900);
+      global.fetch = async (src) => src.pathname === "/bad" ? new Response(null, { status: 404 }) : new Response(long);
+      const [first, bad, last] = await loadAlbum([url, "https://images.cdninstagram.com/bad", url]);
+      assert.equal(bad, null);
+      for (const photo of [first, last]) {
+        const { format, width, height } = await sharp(photo).metadata();
+        assert.deepEqual([format, width, height], ["webp", 300, 900]);
       }
       global.fetch = async () => new Response(null, { status: 404 });
       assert.equal(await loadPhoto(url), null);

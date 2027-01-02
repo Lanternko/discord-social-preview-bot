@@ -479,6 +479,7 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
       let renders = 0;
       const options = {
         loadThreadsPhoto: async () => null,
+        loadThreadsAlbum: async urls => urls.map(() => null),
         renderThreadsCard: async meta => { renders++; assert.equal(meta.text, apiText.postText); return png; },
       };
       const body = await resolveOutgoing(payload, message, options);
@@ -518,8 +519,8 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
       assert.deepEqual(await resolveOutgoing(payload, { ...message, attachmentSizeLimit: 0 }, options), fallback);
       assert.equal(renders, 1);
       assert.deepEqual(await resolveOutgoing(payload, { ...message, attachmentSizeLimit: 2 }, options), fallback);
-      assert.deepEqual(await resolveOutgoing(payload, message, { renderThreadsCard: async () => null }), fallback);
-      assert.deepEqual(await resolveOutgoing(payload, message, { renderThreadsCard: async () => { throw Error("mock"); } }), fallback);
+      assert.deepEqual(await resolveOutgoing(payload, message, { ...options, renderThreadsCard: async () => null }), fallback);
+      assert.deepEqual(await resolveOutgoing(payload, message, { ...options, renderThreadsCard: async () => { throw Error("mock"); } }), fallback);
       const attempts = [];
       denied.reply = async body => { attempts.push(body); return {}; };
       await sendPreviews(denied, [payload], options);
@@ -536,6 +537,7 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
     const loaded = [];
     const options = {
       loadThreadsPhoto: async src => { loaded.push(src); return photo; },
+      loadThreadsAlbum: async urls => urls.map(() => null),
       renderThreadsCard: async (_meta, { photo: drawn }) => Buffer.from(drawn === photo ? "photo" : "plain"),
     };
     _mockThreadsMetadata = { ...apiText, image: own, images: [own], imageCount: 1, twitterCard: "summary_large_image" };
@@ -554,6 +556,36 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
     _mockThreadsMetadata = { ...apiText, quotedPost: { author: "q", images: [own] } };
     assert.equal((await resolveOutgoing(await buildThreadsPayload(THREADS_URL), {}, options)).components.length, 3);
     assert.deepEqual(loaded, []);
+  });
+
+  await it("Threads: album photos are uploaded so they outlive their links", async () => {
+    const { MULTI_IMAGE_PREVIEW_COUNT } = require("../src/config");
+    const images = Array.from({ length: 5 }, (_, i) => `https://fbcdn.net/${i}.jpg`);
+    _mockThreadsMetadata = { ...apiText, image: images[0], images, imageCount: 5, twitterCard: "summary_large_image" };
+    const payload = await buildThreadsPayload(THREADS_URL);
+    const send = async (album, message = {}) => {
+      const body = await resolveOutgoing(payload, message, {
+        loadThreadsAlbum: async urls => {
+          assert.deepEqual(urls, images.slice(0, MULTI_IMAGE_PREVIEW_COUNT), "only the shown photos are fetched");
+          return album;
+        },
+        renderThreadsCard: async () => Buffer.from("png"),
+      });
+      assert.equal((body.components[3].toJSON?.() ?? body.components[3]).content, `-# ... 還有 ${5 - MULTI_IMAGE_PREVIEW_COUNT} 張`);
+      return [body.components[2].items.map(i => i.media.url), body.files.map(f => f.name)];
+    };
+    const bytes = Buffer.from("1234");
+    assert.deepEqual(await send([bytes, bytes, bytes]), [
+      ["attachment://photo1.webp", "attachment://photo2.webp", "attachment://photo3.webp"],
+      ["threads.png", "photo1.webp", "photo2.webp", "photo3.webp"],
+    ]);
+    // A failed download, or one past the upload limit, keeps its place as a link.
+    assert.deepEqual(await send([bytes, null, bytes]), [
+      ["attachment://photo1.webp", images[1], "attachment://photo3.webp"], ["threads.png", "photo1.webp", "photo3.webp"],
+    ]);
+    assert.deepEqual(await send([bytes, bytes, bytes], { attachmentSizeLimit: 11 }), [
+      ["attachment://photo1.webp", "attachment://photo2.webp", images[2]], ["threads.png", "photo1.webp", "photo2.webp"],
+    ]);
   });
 
   await it("Threads: a video gets the card above its player, or its previous preview", async () => {
@@ -605,7 +637,8 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
     assert.equal(payload.embeds[0].data.image.url, image);
     const album = async payload => {
       const body = await resolveOutgoing(payload, {}, {
-        loadThreadsPhoto: async () => null, renderThreadsCard: async () => Buffer.from("png"),
+        loadThreadsPhoto: async () => null, loadThreadsAlbum: async urls => urls.map(() => null),
+        renderThreadsCard: async () => Buffer.from("png"),
       });
       return body.components[2].items.map(i => i.media.url);
     };

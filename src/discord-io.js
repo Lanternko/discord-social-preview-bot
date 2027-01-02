@@ -25,7 +25,7 @@ const {
 } = require("./viewer-cards");
 const { spoilerLink } = require("./spoiler-preview");
 const { threadsAltText } = require("./platforms/threads");
-const { renderThreadsCard, selectPosts, loadPhoto } = require("./threads-card");
+const { renderThreadsCard, selectPosts, loadPhoto, loadAlbum } = require("./threads-card");
 const { fetchVideoAttachment, uploadLimitBytes } = require("./video");
 const { findBrokenEmbedVideo } = require("./embed-video-check");
 const { fetchSpoilerImageAttachments } = require("./image-attachment");
@@ -394,7 +394,7 @@ function threadsImages(metadata) {
 
 const THREADS_VIDEO_NAME = "video.mp4";
 
-function threadsComponents({ url, name, alt, video, images, rows, spoiler }) {
+function threadsComponents({ url, name, alt, video, shown, more, rows, spoiler }) {
   const gallery = (urls, description) => new MediaGalleryBuilder().addItems(
     ...urls.map(url => ({ media: { url }, spoiler, ...(description ? { description } : {}) })),
   );
@@ -403,18 +403,17 @@ function threadsComponents({ url, name, alt, video, images, rows, spoiler }) {
     .addMediaGalleryComponents(gallery([`attachment://${name}`], alt));
   if (video) {
     container.addMediaGalleryComponents(gallery([`attachment://${THREADS_VIDEO_NAME}`]));
-  } else if (images.length) {
-    const shown = images.slice(0, MULTI_IMAGE_PREVIEW_COUNT);
+  } else if (shown.length) {
     for (const src of shown) {
       const parsed = new URL(src);
+      if (parsed.protocol === "attachment:") continue;
       if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
         throw new Error("Invalid Threads gallery URL");
       }
     }
     container.addMediaGalleryComponents(gallery(shown));
-    const n = images.length - shown.length;
-    if (n) container.addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(`-# ... ${t("preview.moreImages", { n })}`),
+    if (more) container.addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(`-# ... ${t("preview.moreImages", { n: more })}`),
     );
   }
   if (rows?.length) container.addActionRowComponents(...rows);
@@ -430,19 +429,35 @@ async function resolveThreadsCard(card, base, message, options) {
   // from a quote or parent, and hidden posts keep their separate gallery.
   const photo = !spoiler && metadata.images?.length === 1
     ? await (options.loadThreadsPhoto || loadPhoto)(metadata.images[0]) : null;
-  const image = await renderThreadsCard(metadata, { render: options.renderThreadsCard, photo });
+  const images = photo || video ? [] : threadsImages(metadata);
+  const shown = images.slice(0, MULTI_IMAGE_PREVIEW_COUNT);
+  const [image, album] = await Promise.all([
+    renderThreadsCard(metadata, { render: options.renderThreadsCard, photo }),
+    shown.length ? (options.loadThreadsAlbum || loadAlbum)(shown) : [],
+  ]);
   if (!image || image.length > limit) return base;
   const name = spoiler ? "SPOILER_threads.png" : photo ? "threads.webp" : "threads.png";
   // A hidden post's words must not surface in search results.
   const alt = spoiler ? undefined : threadsAltText(metadata);
   const files = [new AttachmentBuilder(image, { name, description: alt })];
-  const images = photo ? [] : threadsImages(metadata);
+  // Upload the photos so they outlive Threads' expiring links. One that failed
+  // to download, or no longer fits, stays a link in the same position.
+  let used = image.length;
+  for (const [i, data] of album.entries()) {
+    if (!data || used + data.length > limit) continue;
+    used += data.length;
+    const photoName = `${spoiler ? "SPOILER_" : ""}photo${i + 1}.webp`;
+    files.push(new AttachmentBuilder(data, { name: photoName }));
+    shown[i] = `attachment://${photoName}`;
+  }
   if (spoiler || video || photo || images.length) {
     try {
       const rows = spoiler ? card.rows : base.components;
       return {
         files,
-        components: threadsComponents({ url: canonicalUrl, name, alt, video, images, rows, spoiler }),
+        components: threadsComponents({
+          url: canonicalUrl, name, alt, video, shown, more: images.length - shown.length, rows, spoiler,
+        }),
         flags: base.flags | MessageFlags.IsComponentsV2, allowedMentions: noMentions,
       };
     } catch {

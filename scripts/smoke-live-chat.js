@@ -460,7 +460,10 @@ async function test() {
   const outgoing = await resolveOutgoing({ threadsCard: {
     canonicalUrl: "https://www.threads.com/@author/post/ABC",
     metadata: { author: "author", text: "說明", images: [photo] },
-  } }, {}, { loadThreadsPhoto: async () => null, renderThreadsCard: async () => Buffer.from("caption") });
+  } }, {}, {
+    loadThreadsPhoto: async () => null, loadThreadsAlbum: async urls => urls.map(() => null),
+    renderThreadsCard: async () => Buffer.from("caption"),
+  });
   const card = line("99", "", {
     ...replyTo(link), components: outgoing.components,
     attachments: new Collection([["id", { name: outgoing.files[0].name, url: "https://cdn.discordapp.com/threads.png" }]]),

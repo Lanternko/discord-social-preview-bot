@@ -169,6 +169,7 @@ async function main() {
     let renders = 0;
     const post = async body => { sent.push(body); if (sent.length === 1) throw failure; return {}; };
     await sendPreviews({ ...message, channel: { send: post }, reply: post }, [threads], {
+      loadThreadsAlbum: async urls => urls.map((_, i) => i ? null : Buffer.from("photo")),
       renderThreadsCard: async () => { renders++; return Buffer.from("png"); },
     });
     assert.equal(renders, 1);
@@ -189,7 +190,10 @@ async function main() {
     assert.equal(upload.files[0].description ?? undefined, undefined);
     assert.equal(item.spoiler, true);
     assert.equal(album.type, ComponentType.MediaGallery);
-    assert.deepEqual(album.items.map(i => i.media.url), images.slice(0, require("../src/config").MULTI_IMAGE_PREVIEW_COUNT));
+    assert.deepEqual(upload.files.map(f => f.name), ["SPOILER_threads.png", "SPOILER_photo1.webp"]);
+    assert.deepEqual(album.items.map(i => i.media.url), [
+      "attachment://SPOILER_photo1.webp", ...images.slice(1, require("../src/config").MULTI_IMAGE_PREVIEW_COUNT),
+    ]);
     assert.ok(album.items.every(i => i.spoiler === true));
     assert.equal(hint.content, `-# ... 還有 ${images.length - album.items.length} 張`);
     assert.equal(buttons.type, ComponentType.ActionRow);
