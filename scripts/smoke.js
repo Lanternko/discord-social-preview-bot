@@ -4716,6 +4716,17 @@ it("buildMessagePreview: no content/sticker/attachment → 嵌入 placeholder", 
   assert.equal(buildMessagePreview(recapMsg({ id: "s3" })), "（嵌入/連結）");
 });
 
+it("buildMessagePreview: a Threads card shows its post text, hidden cards never do", () => {
+  const post = { id: "s5", bot: true, content: "<https://www.threads.com/@a/post/b>" };
+  const card = (name, over) => ({ ...recapMsg({ ...post, ...over }), attachments: recapColl([{ name, description: "@a\n貼文內容" }]) });
+  assert.equal(buildMessagePreview(card("threads.png")), "（連結預覽：@a 貼文內容）");
+  assert.equal(extractEmbedContext(card("SPOILER_threads.png")), "");
+  assert.equal(extractEmbedContext(card("threads.png", { bot: false })), "", "a member's own file is not a card");
+  const gallery = spoiler => ({ components: [{ items: [{ spoiler, description: "貼文內容" }] }] });
+  assert.equal(extractEmbedContext(gallery(false)), "貼文內容");
+  assert.equal(extractEmbedContext(gallery(true)), "");
+});
+
 it("buildMessagePreview: rich embed uses its text instead of a placeholder", () => {
   const m = recapMsg({
     id: "s4",
@@ -6185,7 +6196,7 @@ const ogRaceCases = [
   await itAsync("Threads cards that desktop would stretch are saved small, taller ones stay sharp", async () => {
     const { fitDesktop } = require("../src/threads-card");
     const sharp = require("sharp");
-    for (const [width, height, expected] of [[1360, 404, 380], [1360, 1000, 380], [1360, 1200, 1360], [1632, 1700, 1632]]) {
+    for (const [width, height, expected] of [[1360, 404, 380], [1360, 1200, 380], [1360, 1300, 1360], [1360, 1700, 1360]]) {
       const png = await sharp({ create: { width, height, channels: 4, background: "#101010" } }).png().toBuffer();
       const fitted = await sharp(await fitDesktop(png)).metadata();
       assert.deepEqual([fitted.format, fitted.width], ["png", expected], `${width}x${height}`);
@@ -6200,7 +6211,7 @@ const ogRaceCases = [
     try {
       const sized = (width, height) => sharp({ create: { width, height, channels: 3, background: "red" } }).png().toBuffer();
       for (const [width, height, expected] of [
-        [2400, 1200, { width: 1200, height: 600 }], [300, 400, { width: 300, height: 400 }],
+        [2400, 1200, { width: 1300, height: 650 }], [300, 400, { width: 300, height: 400 }],
         [900, 1600, { width: 900, height: 1600 }], [300, 900, null], [900, 300, null],
       ]) {
         const bytes = await sized(width, height);
@@ -6219,6 +6230,38 @@ const ogRaceCases = [
       }
       global.fetch = async () => new Response(null, { status: 404 });
       assert.equal(await loadPhoto(url), null);
+    } finally {
+      global.fetch = realFetch;
+    }
+  });
+
+  await itAsync("Threads photos retry once and share one download limit across posts", async () => {
+    const { loadPhoto, loadAlbum } = require("../src/threads-card");
+    const sharp = require("sharp");
+    const realFetch = global.fetch;
+    const host = "https://images.cdninstagram.com/";
+    const bytes = await sharp({ create: { width: 30, height: 40, channels: 3, background: "red" } }).png().toBuffer();
+    try {
+      const calls = new Map();
+      global.fetch = async url => {
+        const n = (calls.get(url.pathname) || 0) + 1;
+        calls.set(url.pathname, n);
+        return n === 1 ? new Response(null, { status: 503 }) : new Response(bytes);
+      };
+      assert.ok(await loadPhoto(host + "single"));
+      assert.ok((await loadAlbum([host + "a", host + "b"])).every(Buffer.isBuffer));
+      assert.deepEqual([...calls.values()], [2, 2, 2]);
+
+      let active = 0, peak = 0;
+      global.fetch = async () => {
+        peak = Math.max(peak, ++active);
+        await new Promise(resolve => setTimeout(resolve, 10));
+        active--;
+        return new Response(bytes);
+      };
+      const albums = await Promise.all(Array.from({ length: 3 }, () => loadAlbum(Array(9).fill(host + "x"))));
+      assert.ok(albums.flat().every(Buffer.isBuffer));
+      assert.ok(peak <= 6, `peak ${peak}`);
     } finally {
       global.fetch = realFetch;
     }

@@ -192,7 +192,7 @@ async function main() {
     assert.equal(album.type, ComponentType.MediaGallery);
     assert.deepEqual(upload.files.map(f => f.name), ["SPOILER_threads.png", "SPOILER_photo1.webp"]);
     assert.deepEqual(album.items.map(i => i.media.url), [
-      "attachment://SPOILER_photo1.webp", ...images.slice(1, 10),
+      "attachment://SPOILER_photo1.webp", ...images.slice(1, 9),
     ]);
     assert.ok(album.items.every(i => i.spoiler === true));
     assert.equal(hint.content, `-# ... 還有 ${images.length - album.items.length} 張`);

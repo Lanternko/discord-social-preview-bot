@@ -102,6 +102,15 @@ function truncateEmbedText(text, maxChars) {
   return `${text.slice(0, maxChars - 1)}…`;
 }
 
+// The post text of her own text-only Threads card, kept as the picture's alt.
+function threadsCardText(m) {
+  if (!m?.author?.bot) return null;
+  for (const file of m.attachments?.values?.() ?? []) {
+    if (file.name === "threads.png" && file.description) return file.description;
+  }
+  return null;
+}
+
 // Discord rich embeds already contain the text extracted by link preview
 // services. Preserve useful prose while ignoring media URLs and de-duplicating
 // carousel embeds/fields that repeat the same value.
@@ -138,9 +147,10 @@ function extractEmbedContext(m, maxChars = EMBED_CONTEXT_MAX_CHARS) {
       addField(field);
     }
   }
-  // A Components V2 card has no embed; its post text is the picture's alt.
+  // A Threads card has no embed; its post text is the picture's alt.
+  add(threadsCardText(m));
   for (const component of m?.components ?? []) {
-    for (const item of component?.items ?? []) add(item?.description);
+    for (const item of component?.items ?? []) if (!item?.spoiler) add(item?.description);
   }
 
   return truncateEmbedText(parts.join("｜"), maxChars);
@@ -232,6 +242,7 @@ function buildReplyContextBlock({ content, authorName, isSelf, question } = {}) 
 module.exports = {
   EMBED_CONTEXT_MAX_CHARS,
   extractEmbedContext,
+  threadsCardText,
   fetchGroupContext,
   formatGroupMessage,
   buildGroupContextBlock,

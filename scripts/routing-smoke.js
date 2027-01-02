@@ -500,7 +500,7 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
         assert.ok(card.items[0].description.startsWith(`@${payload.threadsCard.metadata.author}\n${apiText.postText}`), "the shared post leads the searchable alt");
         assert.ok(card.items[0].description.includes("original context"));
         assert.equal(album.type, ComponentType.MediaGallery);
-        assert.deepEqual(album.items.map(i => i.media.url), images.slice(0, 10));
+        assert.deepEqual(album.items.map(i => i.media.url), images.slice(0, 9));
         assert.ok(![...card.items, ...album.items].some(i => i.spoiler));
         const remaining = count - album.items.length;
         assert.equal(hint?.content, remaining ? `-# ... 還有 ${remaining} 張` : undefined);
@@ -586,6 +586,53 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
     ]);
   });
 
+  await it("Threads: a fully downloaded album never exceeds Discord's 10 attachments", async () => {
+    const { MessagePayload, Options } = require("discord.js");
+    const target = { client: { options: Options.createDefault() } };
+    const options = {
+      loadThreadsAlbum: async urls => urls.map(() => Buffer.from("1234")),
+      renderThreadsCard: async () => Buffer.from("png"),
+    };
+    for (const count of [9, 10, 12, 20]) {
+      const images = Array.from({ length: count }, (_, i) => `https://fbcdn.net/${i}.jpg`);
+      _mockThreadsMetadata = { ...apiText, image: images[0], images, imageCount: count, twitterCard: "summary_large_image" };
+      const payload = await buildThreadsPayload(THREADS_URL);
+      const body = await resolveOutgoing(payload, {}, options);
+      const wire = await MessagePayload.create(target, { ...body }).resolveBody().resolveFiles();
+      const [, , album, hint] = wire.body.components;
+      assert.equal(wire.files.length, 10, `${count} photos`);
+      assert.equal(album.items.length, 9);
+      assert.ok(album.items.every(i => i.media.url.startsWith("attachment://")), "nothing is left to expire");
+      assert.equal(hint?.content, count > 9 ? `-# ... 還有 ${count - 9} 張` : undefined);
+      // Should Discord still refuse the layout, the old preview goes out.
+      for (const code of [30015, 50035]) {
+        const attempts = [];
+        await sendPreviews({ inGuild: () => false, channel: {}, reply: async data => {
+          attempts.push(data);
+          if (attempts.length === 1) throw { code };
+          return {};
+        } }, [payload], options);
+        assert.equal(attempts.length, 2);
+        assert.equal(attempts[1].embeds, payload.embeds);
+        assert.ok(!attempts[1].files);
+      }
+    }
+  });
+
+  await it("Threads: an album over the upload limit is uploaded smaller, not linked", async () => {
+    const sharp = require("sharp");
+    const noise = await sharp({ create: { width: 2048, height: 2048, channels: 3, background: "red",
+      noise: { type: "gaussian", mean: 128, sigma: 40 } } }).webp({ quality: 92 }).toBuffer();
+    const images = ["https://fbcdn.net/0.jpg", "https://fbcdn.net/1.jpg"];
+    _mockThreadsMetadata = { ...apiText, image: images[0], images, imageCount: 2, twitterCard: "summary_large_image" };
+    const limit = Math.round(noise.length * 1.5);
+    const body = await resolveOutgoing(await buildThreadsPayload(THREADS_URL), { attachmentSizeLimit: limit }, {
+      loadThreadsAlbum: async () => [noise, noise], renderThreadsCard: async () => Buffer.from("png"),
+    });
+    assert.deepEqual(body.files.map(f => f.name), ["threads.png", "photo1.webp", "photo2.webp"]);
+    assert.ok(body.files.reduce((sum, f) => sum + f.attachment.length, 0) <= limit);
+  });
+
   await it("Threads: a video gets the card above its player, or its previous preview", async () => {
     _mockThreadsMetadata = { ...apiText, image: "https://x/t.jpg", videoCount: 1, video: "https://cdn.example/v.mp4" };
     const payload = await buildThreadsPayload(THREADS_URL);
@@ -613,10 +660,13 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
 
     for (const [error, keepsVideo] of [[{ status: 413 }, false], [{ code: 40005 }, false], [{ code: 50035 }, true]]) {
       const attempts = [];
+      downloads = 0;
       const send = async data => { attempts.push(data); if (attempts.length === 1) throw error; return {}; };
       await sendPreviews({ inGuild: () => false, reply: send, channel: { send } }, [payload], options);
       assert.equal(attempts.length, 2);
+      assert.equal(downloads, 1, "the resend reuses the finished download");
       assert.equal(Boolean(attempts[1].files?.length), keepsVideo);
+      if (keepsVideo) assert.equal(attempts[1].files[0].attachment, mp4.buffer);
       assert.ok(!attempts[1].components?.length && !attempts[1].threadsCard);
       if (!keepsVideo) assert.ok(attempts[1].content.includes("fzthreads.com"));
     }
@@ -1013,7 +1063,18 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
     const p = await buildThreadsPayload(THREADS_URL);
     assert.equal(shapeOf(p).embedCount, 3, "carousel stays as the fallback");
     assert.deepEqual(p.panoramaImages, images);
-    assert.equal(p.threadsCard, undefined);
+    // Stitched slices replace everything. Ordinary equal-size photos get the card.
+    let cards = 0;
+    const send = stitched => resolveOutgoing(p, {}, {
+      fetchPanoramaAttachment: async () => stitched,
+      loadThreadsAlbum: async urls => urls.map(() => Buffer.from("1234")),
+      renderThreadsCard: async () => { cards++; return Buffer.from("png"); },
+    });
+    const wide = await send({ buffer: Buffer.from("wide"), name: "panorama.jpg" });
+    assert.deepEqual([wide.files.map(f => f.name), wide.components, cards], [["panorama.jpg"], undefined, 0]);
+    const album = await send(null);
+    assert.deepEqual(album.files.map(f => f.name), ["threads.png", "photo1.webp", "photo2.webp", "photo3.webp"]);
+    assert.ok(!("embeds" in album || "panoramaImages" in album));
 
     _mockThreadsMetadata.imageSizes = [size, size, { width: 1080, height: 1080 }];
     const unequal = await buildThreadsPayload(THREADS_URL);

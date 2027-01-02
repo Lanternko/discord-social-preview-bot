@@ -29,8 +29,8 @@
 | `FIXEMBED_BASE_URL` | `https://fixembed.app/embed?url=` | Generic fallback |
 | `SUPPRESS_ORIGINAL_EMBEDS` | `true` | Needs Manage Messages permission |
 | `REPLY_MODE` | `reply` | `reply` or `send` |
-| `THREADS_TEXT_CARD_ENABLED` | `true` | Threads 文字、回覆、引用與圖片貼文使用深色 PNG。設為 `false` 保留原 embed 和相簿 |
-| `THREADS_TEXT_CARD_TIMEOUT_MS` | `5000` | 每張圖卡共用的期限，包含等待名額、下載、解碼、瀏覽器啟動、排版與截圖。逾時沿用原預覽 |
+| `THREADS_TEXT_CARD_ENABLED` | `true` | Threads 文字、回覆、引用、圖片與影片貼文使用深色圖卡（PNG，畫進單張照片時為 WebP）。設為 `false` 保留原 embed 和相簿 |
+| `THREADS_TEXT_CARD_TIMEOUT_MS` | `5000` | 每張圖卡共用的期限，包含等待名額、下載頭像、瀏覽器啟動、排版與截圖。逾時沿用原預覽。貼文照片另有固定 4 秒期限，單張照片會先下載完才開始計圖卡期限 |
 | `THREADS_TEXT_CARD_MAX_CONCURRENT` | `2` | 同時渲染上限。最多再排隊兩倍的數量，額滿直接沿用原預覽 |
 | `THREADS_GRAPHQL_ENABLED` | `true` | Threads metadata 走 Meta 自家 GraphQL 的快路徑（見 `src/threads-graphql.js`）。設 `false` 就整條關掉、只用 Playwright probe |
 | `THREADS_GRAPHQL_DOC_ID` | `7448594591874178` | GraphQL persisted query id。**Meta 會不定期換掉**，換掉後每次呼叫都回 `The GraphQL document with ID ... was not found.`，會無聲退回 probe（慢、且有 DOM 競態）。log 出現 `[threads-gql] api error` 連續刷就是該更新這個值 |

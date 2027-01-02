@@ -320,12 +320,13 @@ function buildThreadsCardPayload(canonicalUrl, rawMetadata, viewerUrls) {
 
 // Attach the card candidate only after the legacy router has chosen its
 // fallback. A video-only post gets the card above its player; photos mixed
-// with a video, panorama candidates and viewer chains keep their own layout.
+// with a video and viewer chains keep their own layout. A panorama candidate
+// uses its card when the slices turn out not to join up.
 function cardCandidate(url, raw, payload) {
   const canonicalUrl = canonicalizeThreadsPostUrl(url);
   const video = Boolean(payload.videoAttachment && !payload.embeds);
   if (!THREADS_TEXT_CARD_ENABLED || !canonicalUrl || !(payload.embeds || video) ||
-      payload.panoramaImages || (!video && (raw.video || raw.videoCount > 0)) ||
+      (!video && (raw.video || raw.videoCount > 0)) ||
       raw.walled || isThreadsLoginWall(raw) || isContentlessStub(raw)) return null;
 
   const text = raw.text || raw.postText || raw.description;

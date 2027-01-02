@@ -24,7 +24,7 @@ const {
 } = require("./viewer-cards");
 const { spoilerLink } = require("./spoiler-preview");
 const { threadsAltText } = require("./platforms/threads");
-const { renderThreadsCard, selectPosts, loadPhoto, loadAlbum } = require("./threads-card");
+const { renderThreadsCard, selectPosts, loadPhoto, loadAlbum, shrinkPhoto } = require("./threads-card");
 const { fetchVideoAttachment, uploadLimitBytes } = require("./video");
 const { findBrokenEmbedVideo } = require("./embed-video-check");
 const { fetchSpoilerImageAttachments } = require("./image-attachment");
@@ -392,7 +392,8 @@ function threadsImages(metadata) {
 }
 
 const THREADS_VIDEO_NAME = "video.mp4";
-const MAX_GALLERY_ITEMS = 10; // Discord's own limit
+// Discord takes 10 attachments per message and the card is one of them.
+const MAX_ALBUM_PHOTOS = 9;
 
 function threadsComponents({ url, name, alt, video, shown, more, rows, spoiler }) {
   const gallery = (urls, description) => new MediaGalleryBuilder().addItems(
@@ -430,8 +431,8 @@ async function resolveThreadsCard(card, base, message, options) {
   const photo = !spoiler && metadata.images?.length === 1
     ? await (options.loadThreadsPhoto || loadPhoto)(metadata.images[0]) : null;
   const images = photo || video ? [] : threadsImages(metadata);
-  const shown = images.slice(0, MAX_GALLERY_ITEMS);
-  const [image, album] = await Promise.all([
+  const shown = images.slice(0, MAX_ALBUM_PHOTOS);
+  let [image, album] = await Promise.all([
     renderThreadsCard(metadata, { render: options.renderThreadsCard, photo }),
     shown.length ? (options.loadThreadsAlbum || loadAlbum)(shown) : [],
   ]);
@@ -443,6 +444,9 @@ async function resolveThreadsCard(card, base, message, options) {
   // Upload the photos so they outlive Threads' expiring links. One that failed
   // to download, or no longer fits, stays a link in the same position.
   let used = image.length;
+  if (album.reduce((sum, data) => sum + (data?.length || 0), used) > limit) {
+    album = await Promise.all(album.map(data => data && shrinkPhoto(data)));
+  }
   for (const [i, data] of album.entries()) {
     if (!data || used + data.length > limit) continue;
     used += data.length;
@@ -488,6 +492,11 @@ async function resolveThreadsVideo(card, base, message, options) {
 
 async function resolveOutgoing(payload, message, options = {}) {
   const { threadsCard, ...base } = payload;
+  // Slices of one wide picture go out stitched. Any other album gets its card.
+  if (threadsCard && base.panoramaImages) {
+    const stitched = await resolvePanorama(base, message, options);
+    if (stitched.files) return stitched;
+  }
   if (threadsCard?.video) return resolveThreadsVideo(threadsCard, base, message, options);
   if (threadsCard) return resolveThreadsCard(threadsCard, base, message, options);
   if (base.spoilerImages)
@@ -583,14 +592,18 @@ async function sendPreviews(message, payloads, options = {}) {
           ? noMentions : base.allowedMentions || { repliedUser: false },
       });
     } catch (error) {
-      const rejectedV2 = isComponentsV2(base) && (error?.code === 50035 || isUploadTooLarge(error));
+      const rejectedV2 = isComponentsV2(base) && ([50035, 30015].includes(error?.code) || isUploadTooLarge(error));
       if (payload.threadsCard && base.files && (rejectedV2 || isUploadTooLarge(error))) {
-        const { threadsCard, ...fallback } = payload;
+        const { threadsCard, panoramaImages, ...fallback } = payload;
         if (threadsCard.video) {
           // Too large: assume the video is at fault. Otherwise only the layout
-          // was refused, and the embed can still carry the player.
-          base = await resolveOutgoing(fallback, message, isUploadTooLarge(error)
-            ? { ...options, fetchVideoAttachment: async () => null } : options);
+          // was refused, and the embed can still carry the same download.
+          const sent = isUploadTooLarge(error) ? null
+            : base.files.find(file => file.name === THREADS_VIDEO_NAME);
+          base = await resolveOutgoing(fallback, message, {
+            ...options,
+            fetchVideoAttachment: async () => sent ? { buffer: sent.attachment, name: sent.name } : null,
+          });
         } else {
           base = threadsCard.spoiler ? spoilerLink(threadsCard.canonicalUrl) : fallback;
         }
