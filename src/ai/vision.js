@@ -96,7 +96,7 @@ function isVideoItem(item) {
 }
 
 // Public Threads cards have an inline permalink, a rendered card and, for
-// several photos or a video, a second gallery. The first gallery's attachment
+// one or more photos or a video, a second gallery. The first gallery's attachment
 // may already have been rewritten to a signed CDN URL by Discord. Identify it
 // by position, not URL.
 function threadsGalleries(message, botId) {
