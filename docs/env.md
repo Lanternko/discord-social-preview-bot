@@ -45,7 +45,7 @@
 | `THREADS_PROBE_NODE`、`THREADS_PROBE_SCRIPT` | 目前 Node、內建解析器 | 自訂執行檔或腳本時保留子程序模式 |
 | `THREADS_METADATA_CACHE_TTL_MS` | `600000` | 10 min Threads metadata cache |
 | `EMBED_CHECK_DELAY_MS` | `5000` | Wait before checking if URL embed unfurled |
-| `MULTI_IMAGE_PREVIEW_COUNT` | `3` | Threads 多圖 carousel 顯示前 N 張。被截斷時最後一個 embed 的 description 追加 `... 還有 N 張` 提示。clamp 上限 10（Discord 硬上限） |
+| `MULTI_IMAGE_PREVIEW_COUNT` | `3` | Threads 退回一般 embed 時，多圖 carousel 顯示前 N 張（圖卡相簿固定最多 10 張，不受此值影響）。被截斷時最後一個 embed 的 description 追加 `... 還有 N 張` 提示。clamp 上限 10（Discord 硬上限） |
 | `PLAYWRIGHT_GOTO_TIMEOUT_MS` | `8000` | Inside threads-probe |
 | `PLAYWRIGHT_META_WAIT_TIMEOUT_MS` | `1500` | Inside threads-probe |
 | `PLAYWRIGHT_MEDIA_WAIT_TIMEOUT_MS` | `2500` | 第一次讀不到媒體時，最多再輪詢多久等 `<video>` 掛上。Threads 的 video 元素比 DOMContentLoaded 晚 ~0.3–1.5s，且**不吐 og:video**，DOM 是唯一來源。純圖貼文最多多花這麼久 |

@@ -6105,8 +6105,7 @@ const ogRaceCases = [
     const { THREADS_TEXT_CARD_MAX_CONCURRENT } = require("../src/config");
     const release = Promise.withResolvers();
     let started = 0;
-    const render = async (_, { preset, photo }) => {
-      assert.equal(preset, photo ? "mobile400" : "wide560");
+    const render = async () => {
       started++;
       return release.promise;
     };
@@ -6183,6 +6182,16 @@ const ogRaceCases = [
     }
   });
 
+  await itAsync("Threads cards that desktop would stretch are saved small, taller ones stay sharp", async () => {
+    const { fitDesktop } = require("../src/threads-card");
+    const sharp = require("sharp");
+    for (const [width, height, expected] of [[1360, 404, 380], [1360, 1000, 380], [1360, 1200, 1360], [1632, 1700, 1632]]) {
+      const png = await sharp({ create: { width, height, channels: 4, background: "#101010" } }).png().toBuffer();
+      const fitted = await sharp(await fitDesktop(png)).metadata();
+      assert.deepEqual([fitted.format, fitted.width], ["png", expected], `${width}x${height}`);
+    }
+  });
+
   await itAsync("Threads card takes a readable photo and leaves long, wide or broken ones separate", async () => {
     const { loadPhoto, loadAlbum } = require("../src/threads-card");
     const sharp = require("sharp");
@@ -6192,7 +6201,7 @@ const ogRaceCases = [
       const sized = (width, height) => sharp({ create: { width, height, channels: 3, background: "red" } }).png().toBuffer();
       for (const [width, height, expected] of [
         [2400, 1200, { width: 1200, height: 600 }], [300, 400, { width: 300, height: 400 }],
-        [300, 900, null], [900, 300, null],
+        [900, 1600, { width: 900, height: 1600 }], [300, 900, null], [900, 300, null],
       ]) {
         const bytes = await sized(width, height);
         global.fetch = async () => new Response(bytes);

@@ -7,19 +7,25 @@ const {
   THREADS_TEXT_CARD_MAX_CONCURRENT: MAX_CARDS,
 } = require("./config");
 
-// Discord desktop fits a picture into 600x350 and scales the card up or down to
-// it. 560 wide lands the text near Discord's own size. A card with a photo is
-// limited by its height and shrinks instead, so it keeps the narrow layout.
-const layouts = {
-  wide560: { width: 560, font: 16, scale: 2.5, padding: 18, avatar: 36, gap: 12 },
-  mobile400: { width: 400, font: 17, scale: 3.4, padding: 14, avatar: 36, gap: 10 },
-};
+// Every card is laid out at one narrow width, so the text has the same size on a
+// phone whatever the post holds. Long text gets WIDE_WIDTH instead: Discord
+// desktop fits a picture into 600x350, and a tall card would shrink too far.
+const WIDTH = 400;
+const WIDE_WIDTH = 480;
+const WIDE_ABOVE = 440;
+const SCALE = 3.4;
+// Discord stretches a short card to the full 600, doubling its text, unless the
+// file itself is small. Past MAX_SHOWN it is saved at SMALL_WIDTH, its size on
+// screen. That is softer than the large file, hence the sharpening.
+const DESKTOP = { width: 600, height: 350 };
+const MAX_SHOWN = 420;
+const SMALL_WIDTH = 380;
 const MAX_BYTES = 5 * 1024 * 1024;
 const MAX_PIXELS = 16_000_000;
 const MAX_TEXT_HEIGHT = 640;
 // Outside this range a photo (a long screenshot, a panorama) would shrink the
 // whole card until neither it nor the text is readable. Those stay separate.
-const PHOTO_RATIO = { min: 0.7, max: 2.5 };
+const PHOTO_RATIO = { min: 0.55, max: 2 };
 const PHOTO_TIMEOUT_MS = 2000;
 
 function formatCount(value) {
@@ -189,6 +195,8 @@ function interactions(post) {
   ).join("")}</div>`;
 }
 
+const photoIcon = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.7" cy="8.7" r="1.4"/><path d="m4 17 4.6-4.4 3.6 3.4 3.2-3L21 17.5"/></svg>`;
+
 const verifiedIcon = `<svg class="verified" viewBox="0 0 24 24">
   <path fill="#0095f6" d="M12 0l3 2 3.6-.3 1.5 3.2 3 2-.6 3.6L24 14l-2.6 2.5-.9 3.5-3.5.8-2.6 2.6-3.4-1.3-3.5.7-2-3-3.3-1.4.1-3.6L0 12l2-3-.3-3.6 3.2-1.5L7 1l3.5.6Z"/>
   <path stroke="white" fill="none" stroke-width="2.3" d="m6.7 12 3.5 3.5 7-7"/>
@@ -199,47 +207,52 @@ function postHtml(post, assets, nowSec, { quoted = false, photo = null } = {}) {
   const initial = Array.from(post.author || "")[0] || "";
   const face = `<div class="avatar">${avatar ? `<img src="${avatar}">` : escapeText(initial)}</div>`;
   const quote = !quoted && post.quotedPost ? postHtml(post.quotedPost, assets, nowSec, { quoted: true }) : "";
+  // Photos that aren't drawn here are only announced; the album sits below.
+  const count = photo ? 0 : post.images?.length || 0;
   const body = `<header>${quoted ? face : ""}<strong>${escapeText(post.author)}</strong>
     ${post.verified === true ? verifiedIcon : ""}<time>${formatTime(post.takenAt, nowSec)}</time></header>
     ${post.text ? `<div class="text" dir="auto">${escapeText(post.text)}</div>` : ""}
     ${photo ? `<img class="photo" style="aspect-ratio:${photo.width}/${photo.height}" src="${photo.src}">` : ""}
+    ${count ? `<div class="token">${photoIcon}${count} 張圖片</div>` : ""}
     ${quote}${interactions(post)}`;
   return quoted ? `<aside>${body}</aside>` : `<div class="rail">${face}</div><section>${body}</section>`;
 }
 
-function documentHtml(rows, assets, nowSec, layout, photo) {
-  const { width, font, padding, avatar, gap } = layout;
+function documentHtml(rows, assets, nowSec, photo) {
   return `<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
     <style>
       * { box-sizing:border-box }
-      body { margin:0; width:${width}px; color:#f3f5f7;
-        font:${font}px/1.48 system-ui,"Noto Sans CJK TC","Noto Sans CJK SC","Noto Sans CJK JP","Noto Color Emoji",sans-serif }
+      body { margin:0; width:${WIDTH}px; color:#f3f5f7;
+        font:17px/1.48 system-ui,"Noto Sans CJK TC","Noto Sans CJK SC","Noto Sans CJK JP","Noto Color Emoji",sans-serif }
       main { background:#101010; border:1px solid #262626; border-radius:16px;
-        padding:14px ${padding}px 17px }
-      article, .skip { display:grid; grid-template-columns:${avatar}px minmax(0,1fr); gap:${gap}px }
+        padding:14px 14px 17px }
+      main.wide { width:${WIDE_WIDTH}px }
+      article, .skip { display:grid; grid-template-columns:36px minmax(0,1fr); gap:10px }
       article:not(:last-child) { padding-bottom:19px }
       .rail { position:relative }
       article:not(:last-child) .rail::after { content:""; position:absolute; width:2px;
-        left:calc(50% - 1px); top:${avatar + 11}px; bottom:-9px; background:#36383a; border-radius:1px }
+        left:calc(50% - 1px); top:47px; bottom:-9px; background:#36383a; border-radius:1px }
       .skip { align-items:center; color:#999; font-size:14px; margin:0 0 13px }
       .skip::before { content:""; justify-self:center; height:19px; border-left:2px dashed #666 }
-      .avatar { width:${avatar}px; height:${avatar}px; border:1px solid #333; border-radius:50%; overflow:hidden; flex:none;
+      .avatar { width:36px; height:36px; border:1px solid #333; border-radius:50%; overflow:hidden; flex:none;
         background:#303030; display:grid; place-items:center; font-weight:600; margin-top:1px }
       img { display:block; width:100%; height:100%; object-fit:cover }
       .photo { height:auto; margin-top:11px; border:1px solid #2b2b2b; border-radius:11px }
+      .token { display:flex; width:fit-content; align-items:center; gap:6px; margin-top:10px; padding:4px 11px 4px 9px;
+        border:1px solid #383838; border-radius:99px; color:#b8b8b8; font-size:14px; line-height:1.4 }
       header { display:flex; align-items:center; gap:6px; line-height:1.35 }
       strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:700 }
       .verified { width:1em; height:1em; flex:none; margin-left:-2px }
       time { color:#888; font-size:.97em; flex:none }
       .text { margin-top:3px; white-space:pre-wrap; overflow-wrap:anywhere; display:-webkit-box;
-        -webkit-box-orient:vertical; -webkit-line-clamp:12; overflow:hidden }
+        -webkit-box-orient:vertical; -webkit-line-clamp:${photo ? 12 : 16}; overflow:hidden }
       article:not(:last-child) .text { -webkit-line-clamp:5 }
-      aside { margin-top:12px; padding:15px ${width === 400 ? 13 : 16}px 14px;
+      aside { margin-top:12px; padding:15px 13px 14px;
         border:1px solid #323232; background:#101010; border-radius:11px }
       aside .avatar { width:24px; height:24px; font-size:13px; margin:0 2px 0 0 }
       aside .text { margin-top:4px; -webkit-line-clamp:5 }
-      .stats { display:flex; align-items:center; gap:${width === 400 ? 17 : 23}px;
+      .stats { display:flex; align-items:center; gap:17px;
         margin-top:14px; color:#ccc; font-size:13.5px; line-height:1.2; flex-wrap:wrap; row-gap:4px }
       .stats span { display:flex; align-items:center; gap:5px }
       .compact article:not(:last-child) .text, .compact aside .text { -webkit-line-clamp:3 }
@@ -251,11 +264,11 @@ function documentHtml(rows, assets, nowSec, layout, photo) {
 let active = 0;
 const closeThreadsCardBrowser = closeBrowserPool;
 
-async function captureCard(context, html, width) {
+async function captureCard(context, html) {
   await context.route("**/*", (route) => route.abort());
   const page = await context.newPage();
   await page.setContent(html);
-  const height = await page.evaluate(async (maxHeight) => {
+  const size = await page.evaluate(async ({ maxHeight, wideAbove }) => {
     await Promise.all([document.fonts.ready, ...Array.from(document.images, (img) => img.decode())]);
     const main = document.querySelector("main");
     const parent = main.querySelector(".parent");
@@ -275,16 +288,17 @@ async function captureCard(context, html, width) {
     }
     // The photo is the point of its card, so it doesn't count against the text.
     const textHeight = () => main.offsetHeight - (main.querySelector(".photo")?.offsetHeight || 0);
+    if (!main.querySelector(".photo") && textHeight() > wideAbove) main.classList.add("wide");
     // Measure with the gap row in flow before deciding if the parent fits.
     if (parent && textHeight() > maxHeight) {
       parent.remove();
       showGap(skipped + 1);
     }
     if (textHeight() > maxHeight) main.classList.add("compact");
-    return Math.ceil(main.getBoundingClientRect().height);
-  }, MAX_TEXT_HEIGHT);
+    return { width: main.offsetWidth, height: Math.ceil(main.getBoundingClientRect().height) };
+  }, { maxHeight: MAX_TEXT_HEIGHT, wideAbove: WIDE_ABOVE });
   return page.screenshot({
-    type: "png", omitBackground: true, clip: { x: 0, y: 0, width, height }, fullPage: true,
+    type: "png", omitBackground: true, clip: { x: 0, y: 0, ...size }, fullPage: true,
   });
 }
 
@@ -318,23 +332,30 @@ function releaseSlot() {
   active--;
 }
 
-async function renderCard(metadata, { preset, nowSec, signal, photo }) {
-  const layout = layouts[preset];
+// Keep a short card from being stretched on desktop. See MAX_SHOWN.
+async function fitDesktop(png) {
+  const { width, height } = await sharp(png).metadata();
+  if (Math.min(DESKTOP.width, DESKTOP.height * width / height) <= MAX_SHOWN) return png;
+  const small = await sharp(png).resize({ width: SMALL_WIDTH, kernel: "lanczos3" }).png().toBuffer();
+  return sharp(small).sharpen({ sigma: 0.6, m1: 1, m2: 2 }).png().toBuffer();
+}
+
+async function renderCard(metadata, { nowSec, signal, photo }) {
   const rows = selectPosts(metadata);
   const assets = await loadAvatars(rows, signal);
   const png = await withBrowserContext({
-    viewport: { width: layout.width, height: 800 }, deviceScaleFactor: layout.scale,
+    viewport: { width: WIDE_WIDTH, height: 800 }, deviceScaleFactor: SCALE,
     serviceWorkers: "block", offline: true, javaScriptEnabled: false,
-  }, context => captureCard(context, documentHtml(rows, assets, nowSec, layout, photo), layout.width), { signal });
+  }, context => captureCard(context, documentHtml(rows, assets, nowSec, photo)), { signal });
   // A photo makes the PNG several times larger than the same card as WebP.
-  return photo ? sharp(png).webp({ quality: 93 }).toBuffer() : png;
+  return photo ? sharp(png).webp({ quality: 93 }).toBuffer() : fitDesktop(png);
 }
 
 // Queue time, avatar downloads, browser startup, decode and capture share one
 // budget. Even if a renderer ignores cancellation, its late PNG is discarded.
 async function renderThreadsCard(metadata, {
   nowSec = Math.floor(Date.now() / 1000), render = renderCard, timeoutMs = CARD_TIMEOUT_MS,
-  photo = null, preset = photo ? "mobile400" : "wide560",
+  photo = null,
 } = {}) {
   const deadline = performance.now() + timeoutMs;
   const controller = new AbortController();
@@ -347,7 +368,7 @@ async function renderThreadsCard(metadata, {
     const aborted = new Promise(resolve => {
       signal.addEventListener("abort", () => resolve(null), { once: true });
     });
-    const png = await Promise.race([render(metadata, { preset, nowSec, signal, deadline, photo }), aborted]);
+    const png = await Promise.race([render(metadata, { nowSec, signal, deadline, photo }), aborted]);
     return performance.now() < deadline && Buffer.isBuffer(png) && png.length ? png : null;
   } catch (error) {
     if (!signal.aborted) console.warn(`[threads-card] render failed: ${error?.name || "unknown"}`);
@@ -360,5 +381,5 @@ async function renderThreadsCard(metadata, {
 }
 
 module.exports = {
-  renderThreadsCard, closeThreadsCardBrowser, formatCount, formatTime, selectPosts, downloadImage, loadAvatars, loadPhoto, loadAlbum,
+  renderThreadsCard, closeThreadsCardBrowser, formatCount, formatTime, selectPosts, downloadImage, loadAvatars, loadPhoto, loadAlbum, fitDesktop,
 };

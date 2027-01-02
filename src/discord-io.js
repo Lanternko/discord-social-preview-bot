@@ -12,7 +12,6 @@ const {
   REPLY_MODE,
   EMBED_CHECK_DELAY_MS,
   DEDUPE_WINDOW_MS,
-  MULTI_IMAGE_PREVIEW_COUNT,
 } = require("./config");
 const { tryRecoverEmbedFromUrls } = require("./og-fallback");
 const {
@@ -393,6 +392,7 @@ function threadsImages(metadata) {
 }
 
 const THREADS_VIDEO_NAME = "video.mp4";
+const MAX_GALLERY_ITEMS = 10; // Discord's own limit
 
 function threadsComponents({ url, name, alt, video, shown, more, rows, spoiler }) {
   const gallery = (urls, description) => new MediaGalleryBuilder().addItems(
@@ -430,7 +430,7 @@ async function resolveThreadsCard(card, base, message, options) {
   const photo = !spoiler && metadata.images?.length === 1
     ? await (options.loadThreadsPhoto || loadPhoto)(metadata.images[0]) : null;
   const images = photo || video ? [] : threadsImages(metadata);
-  const shown = images.slice(0, MULTI_IMAGE_PREVIEW_COUNT);
+  const shown = images.slice(0, MAX_GALLERY_ITEMS);
   const [image, album] = await Promise.all([
     renderThreadsCard(metadata, { render: options.renderThreadsCard, photo }),
     shown.length ? (options.loadThreadsAlbum || loadAlbum)(shown) : [],

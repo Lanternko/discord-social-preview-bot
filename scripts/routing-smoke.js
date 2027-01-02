@@ -462,7 +462,6 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
 
   await it("Threads: bare text PNG or separate V2 photo gallery, keeping the legacy fallback", async () => {
     const { ComponentType, MessageFlags, MessagePayload, Options, PermissionsBitField } = require("discord.js");
-    const { MULTI_IMAGE_PREVIEW_COUNT } = require("../src/config");
     const message = { inGuild: () => true, guild: { members: { me: {} } },
       channel: { permissionsFor: () => ({ has: () => true }) } };
     const png = Buffer.from("png");
@@ -501,7 +500,7 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
         assert.ok(card.items[0].description.startsWith(`@${payload.threadsCard.metadata.author}\n${apiText.postText}`), "the shared post leads the searchable alt");
         assert.ok(card.items[0].description.includes("original context"));
         assert.equal(album.type, ComponentType.MediaGallery);
-        assert.deepEqual(album.items.map(i => i.media.url), images.slice(0, MULTI_IMAGE_PREVIEW_COUNT));
+        assert.deepEqual(album.items.map(i => i.media.url), images.slice(0, 10));
         assert.ok(![...card.items, ...album.items].some(i => i.spoiler));
         const remaining = count - album.items.length;
         assert.equal(hint?.content, remaining ? `-# ... 還有 ${remaining} 張` : undefined);
@@ -559,19 +558,18 @@ const THREADS_URL = "https://www.threads.net/@a/post/1";
   });
 
   await it("Threads: album photos are uploaded so they outlive their links", async () => {
-    const { MULTI_IMAGE_PREVIEW_COUNT } = require("../src/config");
-    const images = Array.from({ length: 5 }, (_, i) => `https://fbcdn.net/${i}.jpg`);
-    _mockThreadsMetadata = { ...apiText, image: images[0], images, imageCount: 5, twitterCard: "summary_large_image" };
+    const images = Array.from({ length: 3 }, (_, i) => `https://fbcdn.net/${i}.jpg`);
+    _mockThreadsMetadata = { ...apiText, image: images[0], images, imageCount: 3, twitterCard: "summary_large_image" };
     const payload = await buildThreadsPayload(THREADS_URL);
     const send = async (album, message = {}) => {
       const body = await resolveOutgoing(payload, message, {
         loadThreadsAlbum: async urls => {
-          assert.deepEqual(urls, images.slice(0, MULTI_IMAGE_PREVIEW_COUNT), "only the shown photos are fetched");
+          assert.deepEqual(urls, images);
           return album;
         },
         renderThreadsCard: async () => Buffer.from("png"),
       });
-      assert.equal((body.components[3].toJSON?.() ?? body.components[3]).content, `-# ... 還有 ${5 - MULTI_IMAGE_PREVIEW_COUNT} 張`);
+      assert.equal(body.components[3], undefined, "every photo is shown, so no hint");
       return [body.components[2].items.map(i => i.media.url), body.files.map(f => f.name)];
     };
     const bytes = Buffer.from("1234");
