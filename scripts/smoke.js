@@ -4678,12 +4678,14 @@ function recapMsg({
   stickers = [],
   embeds = [],
   bot = false,
+  authorId = `id-${author}`,
 }) {
   return {
     id,
+    client: { user: { id: "id-小翔" } },
     channelId: ch,
     channel: { id: ch, name: chName },
-    author: { id: `id-${author}`, bot, username: author },
+    author: { id: authorId, bot, username: author },
     member: { displayName: author },
     content,
     createdTimestamp: ts,
@@ -4714,6 +4716,21 @@ it("buildMessagePreview: long content truncated at 60 chars", () => {
 
 it("buildMessagePreview: no content/sticker/attachment → 嵌入 placeholder", () => {
   assert.equal(buildMessagePreview(recapMsg({ id: "s3" })), "（嵌入/連結）");
+});
+
+it("buildMessagePreview: a Threads card shows its post text, hidden cards never do", () => {
+  const post = { id: "s5", bot: true, content: "<https://www.threads.com/@a/post/b>" };
+  const card = (name, over) => ({ ...recapMsg({ ...post, ...over }), attachments: recapColl([{ name, description: "@a\n貼文內容" }]) });
+  assert.equal(buildMessagePreview(card("threads.png")), "（連結預覽：@a 貼文內容）");
+  assert.equal(extractEmbedContext(card("SPOILER_threads.png")), "");
+  assert.equal(extractEmbedContext(card("threads.png", { authorId: "someone" })), "", "another author's file is not a card");
+  assert.equal(extractEmbedContext(card("threads.png", { content: "看圖" })), "");
+  const gallery = (spoiler, over) => ({ ...recapMsg({ ...post, content: "", ...over }), components: [
+    { type: 10, content: post.content }, { type: 12, items: [{ spoiler, description: "貼文內容" }] },
+  ] });
+  assert.equal(extractEmbedContext(gallery(false)), "貼文內容");
+  assert.equal(extractEmbedContext(gallery(true)), "");
+  assert.equal(extractEmbedContext(gallery(false, { authorId: "someone" })), "", "another bot's album is not a card");
 });
 
 it("buildMessagePreview: rich embed uses its text instead of a placeholder", () => {
@@ -5501,7 +5518,7 @@ it("treats everything before the linked post as reply context", () => {
     {
       code: "ROOT", author: "star_wars9fu", text: "Bruh",
       avatarUrl: null, verified: null, takenAt: null, isReply: null,
-      likeCount: null, replyCount: null, quotedPost: null,
+      likeCount: null, replyCount: null, repostCount: null, shareCount: null, quotedPost: null,
       images: [], imageSizes: [], video: null, imageCount: 0, videoCount: 0,
     },
   ]);
@@ -5512,7 +5529,7 @@ it("preserves card fields and one level of quoted media on both the target and a
     user: { username: "quoted", is_verified: false, profile_pic_url: photo.url },
     caption: { text: "引文" }, taken_at: 100, like_count: 0,
     image_versions2: { candidates: [photo] },
-    text_post_app_info: { direct_reply_count: 0, share_info: { quoted_post: {} } },
+    text_post_app_info: { direct_reply_count: 0, repost_count: 3, quote_count: 2, reshare_count: 7, share_info: { quoted_post: {} } },
   };
   const post = {
     user: { username: "author", is_verified: true, profile_pic_url: photo.url },
@@ -5532,6 +5549,8 @@ it("preserves card fields and one level of quoted media on both the target and a
     assert.equal(item.takenAt, 120);
     assert.equal(item.likeCount, 0);
     assert.equal(item.replyCount, null);
+    assert.equal(item.repostCount, null);
+    assert.equal(item.shareCount, null);
     assert.deepEqual(item.images, []);
     assert.equal(item.quotedPost.author, "quoted");
     assert.equal(item.quotedPost.text, "引文");
@@ -5540,6 +5559,8 @@ it("preserves card fields and one level of quoted media on both the target and a
     assert.equal(item.quotedPost.avatarUrl, photo.url);
     assert.equal(item.quotedPost.likeCount, 0);
     assert.equal(item.quotedPost.replyCount, 0);
+    assert.equal(item.quotedPost.repostCount, 5);
+    assert.equal(item.quotedPost.shareCount, 7);
     assert.deepEqual(item.quotedPost.images, [photo.url]);
     assert.deepEqual(item.quotedPost.imageSizes, [{ width: 640, height: 480 }]);
     assert.equal(item.quotedPost.quotedPost, null);
@@ -6101,8 +6122,7 @@ const ogRaceCases = [
     const { THREADS_TEXT_CARD_MAX_CONCURRENT } = require("../src/config");
     const release = Promise.withResolvers();
     let started = 0;
-    const render = async (_, { preset }) => {
-      assert.equal(preset, "mobile400");
+    const render = async () => {
       started++;
       return release.promise;
     };
@@ -6174,6 +6194,100 @@ const ogRaceCases = [
       const oversized = await sharp({ create: { width: 4096, height: 4096, channels: 3, background: "red" } }).png().toBuffer();
       global.fetch = async () => new Response(oversized);
       await assert.rejects(downloadImage(url, signal), /pixel limit/);
+    } finally {
+      global.fetch = realFetch;
+    }
+  });
+
+  // Needs the real browser: only a render shows how tall the text ends up.
+  const chromium = require("playwright").chromium.executablePath();
+  if (!require("fs").existsSync(chromium)) console.log("  - skipped Threads card height: Chromium is not installed");
+  else await itAsync("Threads cards stay within their text height, whatever the first post holds", async () => {
+    const { renderThreadsCard, closeThreadsCardBrowser } = require("../src/threads-card");
+    const sharp = require("sharp");
+    const post = { author: "long_account_name_for_this_test", verified: true, takenAt: 1790000000, text: "",
+      images: [], likeCount: 128000, replyCount: 23000, repostCount: 45000, shareCount: 12000, ancestors: [] };
+    const text = "這是一段用來測試換行的長文字，看看排不下的時候會怎麼處理。".repeat(20);
+    const pictures = { ...post, images: ["a", "b", "c"] };
+    try {
+      for (const [name, first] of Object.entries({
+        "quoted pictures": { ...post, quotedPost: pictures },
+        "pictures and quoted pictures": { ...pictures, quotedPost: pictures },
+        "quoted words": { ...post, quotedPost: { ...post, text } },
+        "words": { ...post, text, quotedPost: pictures },
+      })) {
+        const reply = { ...post, isReply: true, text };
+        const metadata = { ...reply, images: ["own"], quotedPost: pictures,
+          ancestors: [{ ...first, code: "a" }, { ...reply, code: "b" }, { ...reply, code: "c" }] };
+        const card = await renderThreadsCard(metadata, { timeoutMs: 20_000 });
+        assert.ok(card, name);
+        // Full resolution, so Discord never has to enlarge it.
+        const { format, width, height } = await sharp(card).metadata();
+        assert.deepEqual([format, width], ["png", 1360], name);
+        assert.ok(height * 480 / width <= 501, `${name}: ${Math.round(height * 480 / width)} > 500`);
+      }
+    } finally {
+      await closeThreadsCardBrowser();
+    }
+  });
+
+  await itAsync("Threads photos keep their shape and order, and a broken one costs no others", async () => {
+    const { loadPhotos } = require("../src/threads-card");
+    const sharp = require("sharp");
+    const realFetch = global.fetch;
+    const url = "https://images.cdninstagram.com/photo";
+    try {
+      const sized = (width, height) => sharp({ create: { width, height, channels: 3, background: "red" } }).png().toBuffer();
+      for (const [width, height, expected] of [[2400, 1200, [2048, 1024]], [300, 400, [300, 400]], [300, 900, [300, 900]]]) {
+        const bytes = await sized(width, height);
+        global.fetch = async () => new Response(bytes);
+        const [photo] = await loadPhotos([url]);
+        assert.deepEqual([photo.width, photo.height], expected, `${width}x${height}`);
+      }
+      // Album photos keep their shape and order; one bad photo does not cost the rest.
+      const long = await sized(300, 900);
+      global.fetch = async (src) => src.pathname === "/bad" ? new Response(null, { status: 404 }) : new Response(long);
+      const [first, bad, last] = await loadPhotos([url, "https://images.cdninstagram.com/bad", url], { keepOriginal: true });
+      assert.equal(bad, null);
+      for (const photo of [first, last]) {
+        const { format, width, height } = await sharp(photo.data).metadata();
+        assert.deepEqual([format, width, height], ["webp", 300, 900]);
+        assert.ok(photo.original.equals(long), "the untouched bytes stay available for stitching");
+      }
+      assert.ok(!("original" in (await loadPhotos([url]))[0]), "nothing else holds on to them");
+      global.fetch = async () => new Response(null, { status: 404 });
+      assert.deepEqual(await loadPhotos([url]), [null]);
+    } finally {
+      global.fetch = realFetch;
+    }
+  });
+
+  await itAsync("Threads photos retry once and share one download limit across posts", async () => {
+    const { loadPhotos } = require("../src/threads-card");
+    const sharp = require("sharp");
+    const realFetch = global.fetch;
+    const host = "https://images.cdninstagram.com/";
+    const bytes = await sharp({ create: { width: 30, height: 40, channels: 3, background: "red" } }).png().toBuffer();
+    try {
+      const calls = new Map();
+      global.fetch = async url => {
+        const n = (calls.get(url.pathname) || 0) + 1;
+        calls.set(url.pathname, n);
+        return n === 1 ? new Response(null, { status: 503 }) : new Response(bytes);
+      };
+      assert.ok((await loadPhotos([host + "a", host + "b"])).every(Boolean));
+      assert.deepEqual([...calls.values()], [2, 2]);
+
+      let active = 0, peak = 0;
+      global.fetch = async () => {
+        peak = Math.max(peak, ++active);
+        await new Promise(resolve => setTimeout(resolve, 10));
+        active--;
+        return new Response(bytes);
+      };
+      const albums = await Promise.all(Array.from({ length: 3 }, () => loadPhotos(Array(9).fill(host + "x"))));
+      assert.ok(albums.flat().every(Boolean));
+      assert.ok(peak <= 6, `peak ${peak}`);
     } finally {
       global.fetch = realFetch;
     }

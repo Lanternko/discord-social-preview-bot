@@ -415,13 +415,17 @@ async function main() {
   const albumPayload = { ...threadsOut, threadsCard: {
     canonicalUrl: threadsUrl, metadata: { ...threadsMeta, images },
   } };
-  const renderOptions = { renderThreadsCard: async () => Buffer.from('fixture') };
+  const renderOptions = {
+    renderThreadsCard: async () => Buffer.from('fixture'),
+    loadThreadsPhotos: async urls => urls.map((_, i) => i ? { data: Buffer.from('photo') } : null),
+  };
   const album = await resolveOutgoing(albumPayload, {}, renderOptions);
   assert.equal(album.flags, MessageFlags.IsComponentsV2);
   assert.equal(album.files[0].name, 'threads.png');
   const preserved = album.components.slice(1, -1);
   assert.equal(preserved[0].items[0].media.url, 'attachment://threads.png');
   assert.equal(preserved[1].items[0].media.url, images[0]);
+  assert.equal(preserved[1].items[1].media.url, 'attachment://photo2.webp');
   assert.match(preserved[2].content, /還有/);
   let received = album.components;
   const target = { client: { options: Options.createDefault() } };

@@ -89,16 +89,53 @@ function collectFromEmbeds(message) {
   return images;
 }
 
-// Public Threads cards have an inline permalink, a rendered text card and
-// a separate album. The first gallery's attachment may already have been
-// rewritten to a signed CDN URL by Discord. Identify it by position, not URL.
-function threadsGallery(message, botId) {
+function isVideoItem(item) {
+  const media = item?.media;
+  const type = media?.content_type || media?.data?.content_type;
+  return type ? type.startsWith("video/") : /\.(?:mp4|mov|webm)$/i.test((media?.url || "").split("?")[0]);
+}
+
+// Public Threads cards have an inline permalink, a rendered card and, for
+// one or more photos or a video, a second gallery. The first gallery's attachment
+// may already have been rewritten to a signed CDN URL by Discord. Identify it
+// by position, not URL.
+function threadsGalleries(message, botId) {
   if (!botId || message?.author?.id !== botId || message.webhookId) return null;
   const [link, card, album] = message.components || [];
   if (link?.type !== ComponentType.TextDisplay ||
       !canonicalizeThreadsPostUrl(link.content?.match(/^<([^>]+)>/)?.[1]) ||
-      card?.type !== ComponentType.MediaGallery || album?.type !== ComponentType.MediaGallery) return null;
-  return album.items || [];
+      card?.type !== ComponentType.MediaGallery) return null;
+  return [card.items || [], album?.type === ComponentType.MediaGallery ? album.items || [] : null];
+}
+
+// The post text of one of our own public Threads cards, kept as the picture's
+// alt. A card without photos is a plain message with the picture attached.
+// Anyone can name a file threads.png, so the author and the link count too.
+function ownCardText(message, botId = message?.client?.user?.id) {
+  const galleries = threadsGalleries(message, botId);
+  if (galleries) return galleries[0].find(item => !item?.spoiler)?.description || null;
+  if (!botId || message?.author?.id !== botId || message.webhookId ||
+      !canonicalizeThreadsPostUrl(message.content?.match(/^<([^>]+)>/)?.[1])) return null;
+  for (const file of message.attachments?.values?.() ?? []) {
+    if (file.name === "threads.png") return file.description || null;
+  }
+  return null;
+}
+
+// The post's photos, even a single one, sit in the gallery below the card. A
+// video post has none, and the card picture is never one of them.
+function threadsGallery(message, botId) {
+  const album = threadsGalleries(message, botId)?.[1];
+  return album && !album.some(isVideoItem) ? album : null;
+}
+
+// The uploaded video below a card. Components V2 messages come back from
+// Discord with no attachments, so the gallery is the only place to find it.
+function threadsVideo(message, botId) {
+  const [card, album] = threadsGalleries(message, botId) || [];
+  const video = album?.find(isVideoItem);
+  const url = galleryUrl(video?.media?.url);
+  return url ? { url, description: card[0]?.description || null } : null;
 }
 
 function galleryUrl(value) {
@@ -276,7 +313,10 @@ module.exports = {
   resolveImageType,
   collectFromMessage,
   collectFromEmbeds,
+  threadsGalleries,
   threadsGallery,
+  threadsVideo,
+  ownCardText,
   collectVisionImages,
   fetchImageData,
   loadImageCandidates,

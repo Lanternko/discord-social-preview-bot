@@ -16,6 +16,7 @@ const {
 } = require("../config");
 const { readCapped } = require("../video");
 const { trimDescription } = require("../utils");
+const { threadsVideo } = require("./vision");
 // Module reference so the smoke tests can stub the download.
 const social = require("../social-video");
 
@@ -63,9 +64,18 @@ function isVideoAttachment(attachment) {
     : VIDEO_EXT.test(attachment.name || "");
 }
 
+// Her own Threads card: the caption is the card's alt text.
+function threadsCardSource(message) {
+  const video = threadsVideo(message, message?.client?.user?.id);
+  return video && {
+    kind: "attachment", key: `discord:${video.url.split("?")[0]}`, url: video.url, certain: true,
+    meta: { title: null, uploader: null, description: video.description },
+  };
+}
+
 function attachmentSource(message) {
   const video = listAttachments(message).find(isVideoAttachment);
-  if (!video) return null;
+  if (!video) return threadsCardSource(message);
   // Her own preview's embed carries who posted it and the caption.
   const embed = message.embeds?.[0];
   return {

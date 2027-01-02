@@ -1679,6 +1679,19 @@ async function main() {
     post.components[2] = gallery(...Array.from({ length: 12 }, (_, i) => item(second + "?i=" + i)));
     assert.equal(collectVisionImages(ask, post).length, VISION_MAX_IMAGES);
     post.attachments.clear();
+    // One photo sits in the gallery below the card; a video card holds no photo at all.
+    const drawn = "https://cdn.discordapp.com/attachments/1/2/threads.png?ex=1";
+    const photo = "https://cdn.discordapp.com/attachments/1/4/photo1.webp?ex=1";
+    const clip = "https://cdn.discordapp.com/attachments/1/3/video.mp4?ex=1";
+    const cardOnly = [link, gallery({ ...item(drawn), description: "@user\n貼文內容" })];
+    const single = { ...post, components: [...cardOnly, gallery(item(photo))] };
+    assert.deepEqual(collectVisionImages(ask, single).map(i => i.url), [photo]);
+    assert.deepEqual(collectVisionImages(ask, { ...post, components: cardOnly }), [], "the card is not a photo");
+    assert.match(require("../src/ai/group-context").extractEmbedContext({ ...single, client: ask.client }), /貼文內容/);
+    const video = { ...single, components: [...cardOnly, gallery(item(clip))] };
+    assert.deepEqual(collectVisionImages(ask, video), []);
+    assert.deepEqual(require("../src/ai/vision").threadsVideo(video, "bot"), { url: clip, description: "@user\n貼文內容" });
+    assert.equal(require("../src/ai/vision").threadsVideo(single, "bot"), null);
     assert.deepEqual(collectVisionImages(ask, { ...post, author: { id: "other" } }), []);
     assert.deepEqual(collectVisionImages(ask, {
       ...post, ...fakeMessage([imageAttachment({ name: "SPOILER_threads.png" })]),

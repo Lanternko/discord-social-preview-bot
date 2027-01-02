@@ -1,5 +1,6 @@
 const { mentionName } = require("./chat/mentions");
 const { LIVE_WINDOW_MS, createLiveReader } = require("./chat/live-context");
+const { ownCardText } = require("./vision");
 // Fetches recent channel messages so 西寶 can see what the group is talking
 // about, not just the message that @ed her. Without this she has no idea what
 // "起床重睡" or any sticker means because she only ever sees the @-message.
@@ -138,6 +139,8 @@ function extractEmbedContext(m, maxChars = EMBED_CONTEXT_MAX_CHARS) {
       addField(field);
     }
   }
+  // A Threads card has no embed.
+  add(ownCardText(m));
 
   return truncateEmbedText(parts.join("｜"), maxChars);
 }

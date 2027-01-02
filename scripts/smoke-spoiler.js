@@ -140,6 +140,12 @@ async function main() {
   } finally {
     global.fetch = originalFetch;
   }
+  const hiddenVideo = await buildSpoilerPreview(canonicalUrl, {
+    threadsCard: { canonicalUrl, video: true, metadata: { text: "secret" } }, videoAttachment: "https://cdn.example/v.mp4",
+    videoAttachmentEmbeds: [{ description: "secret" }],
+  });
+  assert.equal(hiddenVideo.threadsCard, undefined);
+  assert.equal(hiddenVideo.components[0].spoiler ?? hiddenVideo.components[0].data?.spoiler, true);
   const images = Array.from({ length: 12 }, (_, i) => `https://fbcdn.net/${i}.jpg`);
   const metadata = { author: "owner", text: "secret || @everyone\n**spoiler**", images };
   const threads = await buildSpoilerPreview("https://www.threads.com/share/post", {
@@ -163,6 +169,7 @@ async function main() {
     let renders = 0;
     const post = async body => { sent.push(body); if (sent.length === 1) throw failure; return {}; };
     await sendPreviews({ ...message, channel: { send: post }, reply: post }, [threads], {
+      loadThreadsPhotos: async urls => urls.map((_, i) => i ? null : { data: Buffer.from("photo") }),
       renderThreadsCard: async () => { renders++; return Buffer.from("png"); },
     });
     assert.equal(renders, 1);
@@ -179,9 +186,14 @@ async function main() {
     assert.equal(png.items.length, 1);
     const [item] = png.items;
     assert.equal(item.media.url, "attachment://SPOILER_threads.png");
+    assert.equal(item.description, undefined, "hidden words must not become searchable");
+    assert.equal(upload.files[0].description ?? undefined, undefined);
     assert.equal(item.spoiler, true);
     assert.equal(album.type, ComponentType.MediaGallery);
-    assert.deepEqual(album.items.map(i => i.media.url), images.slice(0, require("../src/config").MULTI_IMAGE_PREVIEW_COUNT));
+    assert.deepEqual(upload.files.map(f => f.name), ["SPOILER_threads.png", "SPOILER_photo1.webp"]);
+    assert.deepEqual(album.items.map(i => i.media.url), [
+      "attachment://SPOILER_photo1.webp", ...images.slice(1, 9),
+    ]);
     assert.ok(album.items.every(i => i.spoiler === true));
     assert.equal(hint.content, `-# ... 還有 ${images.length - album.items.length} 張`);
     assert.equal(buttons.type, ComponentType.ActionRow);

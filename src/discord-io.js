@@ -12,7 +12,6 @@ const {
   REPLY_MODE,
   EMBED_CHECK_DELAY_MS,
   DEDUPE_WINDOW_MS,
-  MULTI_IMAGE_PREVIEW_COUNT,
 } = require("./config");
 const { tryRecoverEmbedFromUrls } = require("./og-fallback");
 const {
@@ -24,11 +23,12 @@ const {
   hasMeaningfulText,
 } = require("./viewer-cards");
 const { spoilerLink } = require("./spoiler-preview");
-const { renderThreadsCard, selectPosts } = require("./threads-card");
+const { threadsAltText } = require("./platforms/threads");
+const { renderThreadsCard, selectPosts, loadPhotos, shrinkPhoto } = require("./threads-card");
 const { fetchVideoAttachment, uploadLimitBytes } = require("./video");
 const { findBrokenEmbedVideo } = require("./embed-video-check");
 const { fetchSpoilerImageAttachments } = require("./image-attachment");
-const { fetchPanoramaAttachment } = require("./panorama");
+const { fetchPanoramaAttachment, stitchDownloaded } = require("./panorama");
 const { trimDescription } = require("./utils");
 const { t } = require("./system-text");
 
@@ -356,8 +356,10 @@ async function resolvePanorama(base, message, options = {}) {
   const fetchAttachment =
     options.fetchPanoramaAttachment || fetchPanoramaAttachment;
   const attachment = await fetchAttachment(urls, message.guild);
-  if (!attachment) return base;
+  return attachment ? withPanorama(base, attachment) : base;
+}
 
+function withPanorama(base, attachment) {
   base.embeds = [
     EmbedBuilder.from(base.embeds[0]).setImage(
       `attachment://${attachment.name}`,
@@ -391,25 +393,30 @@ function threadsImages(metadata) {
   return [];
 }
 
-function threadsComponents(url, name, images, rows, spoiler) {
-  const gallery = urls => new MediaGalleryBuilder().addItems(
-    ...urls.map(url => ({ media: { url }, spoiler })),
+const THREADS_VIDEO_NAME = "video.mp4";
+// Discord takes 10 attachments per message and the card is one of them.
+const MAX_ALBUM_PHOTOS = 9;
+
+function threadsComponents({ url, name, alt, video, shown, more, rows, spoiler }) {
+  const gallery = (urls, description) => new MediaGalleryBuilder().addItems(
+    ...urls.map(url => ({ media: { url }, spoiler, ...(description ? { description } : {}) })),
   );
   const container = new ContainerBuilder()
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(`<${url}>`))
-    .addMediaGalleryComponents(gallery([`attachment://${name}`]));
-  if (images.length) {
-    const shown = images.slice(0, MULTI_IMAGE_PREVIEW_COUNT);
+    .addMediaGalleryComponents(gallery([`attachment://${name}`], alt));
+  if (video) {
+    container.addMediaGalleryComponents(gallery([`attachment://${THREADS_VIDEO_NAME}`]));
+  } else if (shown.length) {
     for (const src of shown) {
       const parsed = new URL(src);
+      if (parsed.protocol === "attachment:") continue;
       if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
         throw new Error("Invalid Threads gallery URL");
       }
     }
     container.addMediaGalleryComponents(gallery(shown));
-    const n = images.length - shown.length;
-    if (n) container.addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(`-# ... ${t("preview.moreImages", { n })}`),
+    if (more) container.addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(`-# ... ${t("preview.moreImages", { n: more })}`),
     );
   }
   if (rows?.length) container.addActionRowComponents(...rows);
@@ -417,20 +424,64 @@ function threadsComponents(url, name, images, rows, spoiler) {
   return spoiler ? [container.setSpoiler(true).toJSON()] : container.toJSON().components;
 }
 
+function messageUploadLimit(message) {
+  return Math.min(uploadLimitBytes(message.guild), message.attachmentSizeLimit ?? Infinity);
+}
+
 async function resolveThreadsCard(card, base, message, options) {
-  const { canonicalUrl, metadata, spoiler = false } = card;
-  const limit = Math.min(uploadLimitBytes(message.guild), message.attachmentSizeLimit ?? Infinity);
+  const { canonicalUrl, metadata, spoiler = false, video = false } = card;
+  const slices = base.panoramaImages;
+  delete base.panoramaImages;
+  const limit = messageUploadLimit(message);
   if (!canAttachCard(message) || !(limit > 0)) return base;
-  const png = await renderThreadsCard(metadata, { render: options.renderThreadsCard });
-  if (!png || png.length > limit) return base;
+  const images = video ? [] : threadsImages(metadata);
+  const sliced = images.length > 0 && slices?.length === images.length;
+  const loading = images.length
+    ? (options.loadThreadsPhotos || loadPhotos)(images.slice(0, MAX_ALBUM_PHOTOS), { keepOriginal: sliced }) : [];
+  // Slices of one wide picture go out stitched. Any other album gets its card.
+  if (sliced) {
+    const photos = await loading;
+    const stitched = photos.every(Boolean) &&
+      await (options.stitchDownloaded || stitchDownloaded)(photos.map(photo => photo.original), message.guild);
+    // The stitch only knows the server's limit. This message's may be lower.
+    if (stitched && stitched.buffer.length <= limit) return withPanorama(base, stitched);
+    for (const loaded of photos) if (loaded) delete loaded.original;
+  }
+  // Every photo, even a single one, goes in the gallery below the card: Discord
+  // caps each picture at 350 css px tall, so a photo inside the card would be
+  // small, and in a gallery it opens at full size.
+  const [image, photos] = await Promise.all([
+    renderThreadsCard(metadata, { render: options.renderThreadsCard }), loading,
+  ]);
+  const shown = images.slice(0, MAX_ALBUM_PHOTOS);
+  const album = photos.map(loaded => loaded?.data);
+  if (!image || image.length > limit) return base;
   const name = spoiler ? "SPOILER_threads.png" : "threads.png";
-  const files = [new AttachmentBuilder(png, { name })];
-  const images = threadsImages(metadata);
-  if (spoiler || images.length) {
+  // A hidden post's words must not surface in search results.
+  const alt = spoiler ? undefined : threadsAltText(metadata);
+  const files = [new AttachmentBuilder(image, { name, description: alt })];
+  // Upload the photos so they outlive Threads' expiring links. One that failed
+  // to download, or no longer fits, stays a link in the same position.
+  let used = image.length;
+  if (album.reduce((sum, data) => sum + (data?.length || 0), used) > limit) {
+    // One at a time: each holds a decoded photo.
+    for (const [i, data] of album.entries()) if (data) album[i] = await shrinkPhoto(data);
+  }
+  for (const [i, data] of album.entries()) {
+    if (!data || used + data.length > limit) continue;
+    used += data.length;
+    const photoName = `${spoiler ? "SPOILER_" : ""}photo${i + 1}.webp`;
+    files.push(new AttachmentBuilder(data, { name: photoName }));
+    shown[i] = `attachment://${photoName}`;
+  }
+  if (spoiler || video || images.length) {
     try {
       const rows = spoiler ? card.rows : base.components;
       return {
-        files, components: threadsComponents(canonicalUrl, name, images, rows, spoiler),
+        files,
+        components: threadsComponents({
+          url: canonicalUrl, name, alt, video, shown, more: images.length - shown.length, rows, spoiler,
+        }),
         flags: base.flags | MessageFlags.IsComponentsV2, allowedMentions: noMentions,
       };
     } catch {
@@ -444,8 +495,30 @@ async function resolveThreadsCard(card, base, message, options) {
   };
 }
 
+// The card above, the playable upload below. Without both, the post keeps the
+// embed + player or viewer chain it had before, reusing a finished download.
+async function resolveThreadsVideo(card, base, message, options) {
+  // Discord rejects the whole message when a file comes without the permission.
+  if (!canAttachCard(message)) {
+    return resolveOutgoing(base, message, { ...options, fetchVideoAttachment: async () => null });
+  }
+  const fetchVideo = options.fetchVideoAttachment || fetchVideoAttachment;
+  const [video, body] = await Promise.all([
+    fetchVideo(base.videoAttachment, message.guild),
+    resolveThreadsCard(card, base, message, options),
+  ]);
+  // Together they must fit one upload. The player matters more than the card.
+  const size = video && body.files ? video.buffer.length + body.files[0].attachment.length : 0;
+  if (!video || body === base || size > messageUploadLimit(message)) {
+    return resolveOutgoing(base, message, { ...options, fetchVideoAttachment: async () => video });
+  }
+  body.files.push(new AttachmentBuilder(video.buffer, { name: THREADS_VIDEO_NAME }));
+  return body;
+}
+
 async function resolveOutgoing(payload, message, options = {}) {
   const { threadsCard, ...base } = payload;
+  if (threadsCard?.video) return resolveThreadsVideo(threadsCard, base, message, options);
   if (threadsCard) return resolveThreadsCard(threadsCard, base, message, options);
   if (base.spoilerImages)
     return await resolveSpoilerImages(base, message, options);
@@ -540,10 +613,21 @@ async function sendPreviews(message, payloads, options = {}) {
           ? noMentions : base.allowedMentions || { repliedUser: false },
       });
     } catch (error) {
-      const rejectedV2 = isComponentsV2(base) && (error?.code === 50035 || isUploadTooLarge(error));
+      const rejectedV2 = isComponentsV2(base) && ([50035, 30015].includes(error?.code) || isUploadTooLarge(error));
       if (payload.threadsCard && base.files && (rejectedV2 || isUploadTooLarge(error))) {
-        const { threadsCard, ...fallback } = payload;
-        base = threadsCard.spoiler ? spoilerLink(threadsCard.canonicalUrl) : fallback;
+        const { threadsCard, panoramaImages, ...fallback } = payload;
+        if (threadsCard.video) {
+          // Too large: assume the video is at fault. Otherwise only the layout
+          // was refused, and the embed can still carry the same download.
+          const sent = isUploadTooLarge(error) ? null
+            : base.files.find(file => file.name === THREADS_VIDEO_NAME);
+          base = await resolveOutgoing(fallback, message, {
+            ...options,
+            fetchVideoAttachment: async () => sent ? { buffer: sent.attachment, name: sent.name } : null,
+          });
+        } else {
+          base = threadsCard.spoiler ? spoilerLink(threadsCard.canonicalUrl) : fallback;
+        }
       } else if (rejectedV2) {
         // Rejected hidden previews must never re-enter the public fallback chain.
         base = spoilerLink(payload.sourceUrl);

@@ -216,6 +216,16 @@ const REEL = "https://www.instagram.com/reel/DcA0yXWMF4E/";
     const other = message("5", "", { author: { id: BOT }, reference: { messageId: "9" }, attachments: mp4("q") });
     threads.channel = { messages: { fetch: async () => new Map([["5", other], ["4", preview]]) } };
     assert.equal((await find(threads)).key, "discord:p");
+    // A Threads video card comes back with no attachments, only galleries.
+    const clip = "https://cdn.discordapp.com/attachments/1/2/video.mp4";
+    const card = message("8", "", { author: { id: BOT }, reference: { messageId: "3" }, components: [
+      { type: 10, content: "<https://www.threads.com/@a/post/DAbc12xy>" },
+      { type: 12, items: [{ media: { url: "https://cdn.discordapp.com/attachments/1/2/threads.png" }, description: "@a\n貼文" }] },
+      { type: 12, items: [{ media: { url: clip + "?ex=1" } }] },
+    ] });
+    const found = await find(card);
+    assert.equal(found.key, "discord:" + clip);
+    assert.equal(found.meta.description, "@a\n貼文");
     const answer = message("6", "他在講球賽", { author: { id: BOT }, reference: { messageId: "2" }, fetchReference: async () => link });
     assert.equal((await find(answer)).key, REEL);
     assert.equal(await find(message("7", "哈囉")), null);

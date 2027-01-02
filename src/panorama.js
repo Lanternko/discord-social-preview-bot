@@ -168,19 +168,55 @@ async function stitchPanorama(buffers) {
     .toBuffer();
 }
 
+// Slices already in memory as an upload, or null. Never throws.
+async function stitchAttachment(buffers, maxBytes) {
+  try {
+    const stitched = await stitchPanorama(buffers);
+    if (!stitched) {
+      console.log(`[panorama] seams don't line up → 相簿`);
+      return null;
+    }
+    if (stitched.length > maxBytes) {
+      console.log(`[panorama] stitched over the upload cap → 相簿`);
+      return null;
+    }
+    console.log(
+      `[panorama] stitched slices=${buffers.length} bytes=${stitched.length}`,
+    );
+    return { buffer: stitched, name: PANORAMA_NAME };
+  } catch (error) {
+    console.log(`[panorama] failed: ${error.message} → 相簿`);
+    return null;
+  }
+}
+
+function canStitch(guild) {
+  if (!isGuildVideoAllowed(guild)) return false;
+  if (inFlight < VIDEO_ATTACHMENT_MAX_CONCURRENT) return true;
+  console.log(
+    `[panorama] skip (concurrency ${inFlight}/${VIDEO_ATTACHMENT_MAX_CONCURRENT}) → 相簿`,
+  );
+  return false;
+}
+
+// The same gates for a caller that has downloaded the slices itself (Threads).
+async function stitchDownloaded(buffers, guild) {
+  if (!canStitch(guild)) return null;
+  inFlight += 1;
+  try {
+    return await stitchAttachment(buffers, effectiveMaxBytes(guild));
+  } finally {
+    inFlight -= 1;
+  }
+}
+
 // Download a post's slices and stitch them into one wide image for upload, or
 // return null so the caller keeps its gallery (X / pixiv). Shares the video attachment
 // gates (enabled / guild allow-list / concurrency / timeout / upload cap).
 // Never throws.
 async function fetchPanoramaAttachment(urls, guild) {
   if (!Array.isArray(urls) || urls.length < 2) return null;
-  if (!isGuildVideoAllowed(guild)) return null;
-  if (inFlight >= VIDEO_ATTACHMENT_MAX_CONCURRENT) {
-    console.log(
-      `[panorama] skip (concurrency ${inFlight}/${VIDEO_ATTACHMENT_MAX_CONCURRENT}) → 相簿`,
-    );
-    return null;
-  }
+  if (!canStitch(guild)) return null;
 
   const maxBytes = effectiveMaxBytes(guild);
   inFlight += 1;
@@ -208,19 +244,7 @@ async function fetchPanoramaAttachment(urls, guild) {
       }
       buffers.push(buffer);
     }
-    const stitched = await stitchPanorama(buffers);
-    if (!stitched) {
-      console.log(`[panorama] seams don't line up → 相簿`);
-      return null;
-    }
-    if (stitched.length > maxBytes) {
-      console.log(`[panorama] stitched over the upload cap → 相簿`);
-      return null;
-    }
-    console.log(
-      `[panorama] stitched slices=${buffers.length} bytes=${stitched.length}`,
-    );
-    return { buffer: stitched, name: PANORAMA_NAME };
+    return await stitchAttachment(buffers, maxBytes);
   } catch (error) {
     console.log(`[panorama] failed: ${error.message} → 相簿`);
     return null;
@@ -232,6 +256,7 @@ async function fetchPanoramaAttachment(urls, guild) {
 
 module.exports = {
   fetchPanoramaAttachment,
+  stitchDownloaded,
   isPanoramaCandidate,
   stitchPanorama,
 };

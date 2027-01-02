@@ -17,7 +17,8 @@ function spoilerLink(url) {
 // Rebuild from an allowlist. Never carry over public fixer retries, native
 // checks, translation stubs, attachments or embeds outside the container.
 async function buildSpoilerPreview(url, payload, recover = tryRecoverEmbedFromUrls) {
-  const card = payload.threadsCard;
+  // A hidden video keeps its player in the container, without a card.
+  const card = payload.threadsCard?.video ? null : payload.threadsCard;
   if (card) url = card.canonicalUrl;
   try {
     let embeds = payload.embeds || payload.videoAttachmentEmbeds || payload.embedFallback?.embeds;

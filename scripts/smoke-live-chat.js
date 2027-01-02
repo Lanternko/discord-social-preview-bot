@@ -460,11 +460,32 @@ async function test() {
   const outgoing = await resolveOutgoing({ threadsCard: {
     canonicalUrl: "https://www.threads.com/@author/post/ABC",
     metadata: { author: "author", text: "說明", images: [photo] },
-  } }, {}, { renderThreadsCard: async () => Buffer.from("caption") });
+  } }, {}, {
+    loadThreadsPhotos: async urls => urls.map(() => null),
+    renderThreadsCard: async () => Buffer.from("caption"),
+  });
   const card = line("99", "", {
     ...replyTo(link), components: outgoing.components,
     attachments: new Collection([["id", { name: outgoing.files[0].name, url: "https://cdn.discordapp.com/threads.png" }]]),
   });
+  // Ordinary chat reads the post text of her own cards, with or without photos,
+  // but never while the original message is gone or its author opted out.
+  const posted = { ...card, client };
+  const plain = line("99", "<https://www.threads.com/@author/post/ABC>", {
+    ...replyTo(link), client,
+    attachments: new Collection([["id", { name: "threads.png", description: "@author\n純文字貼文" }]]),
+  });
+  const chat = async (...shown) => { rows = shown; await run("32", "<@99> 今天好冷"); return scene(); };
+  assert.match(await chat(posted, link), /\[連結預覽\]:.*說明/);
+  assert.match(await chat(plain, link), /\[連結預覽\]:.*純文字貼文/);
+  const optedOut = line("35", "https://www.threads.com/share/xyz");
+  prefs.setEnabled("g", "35", false);
+  for (const post of [posted, plain]) {
+    assert.doesNotMatch(await chat({ ...post, ...replyTo(optedOut) }, optedOut), /連結預覽|說明|純文字貼文/);
+    const gone = { ...post, fetchReference: async () => { throw Error("deleted"); } };
+    assert.doesNotMatch(await chat(gone), /連結預覽|說明|純文字貼文/);
+    assert.doesNotMatch(await chat({ ...post, author: { id: "7", bot: true } }, link), /說明|純文字貼文/);
+  }
   const another = line("34", "https://www.threads.com/share/other");
   const downloads = [];
   const model = global.fetch;
